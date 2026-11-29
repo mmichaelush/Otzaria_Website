@@ -40,6 +40,18 @@ test('כותרות שאינן גרסה: null — תאריכים, שנים, ספ�
   }
 })
 
+test('תאריך לא מסתיר גרסה שאחריו, וקלט עוין (מחרוזות ארוכות של ספרות ונקודות) מעובד מהר', () => {
+  assert.equal(extractVersion('נפתח ב-29.11.2026 לקראת גרסה 1.10')?.canonical, '1.10.0')
+  assert.equal(extractVersion('1.10.0.3')?.canonical, '1.10.0', 'רכיב רביעי נתעלם ממנו')
+  assert.equal(extractVersion('1.10-')?.canonical, '1.10.0')
+  assert.equal(extractVersion('v1.10-rc.')?.canonical, '1.10.0-rc')
+  for (const hostile of ['1.'.repeat(5000), `${'9'.repeat(5000)}.1`, `1.1-${'a.'.repeat(2000)}`, `v${'1'.repeat(300)}`, ' '.repeat(5000) + '1.2 rc']) {
+    const start = performance.now()
+    extractVersion(hostile)
+    assert.ok(performance.now() - start < 50, 'לא ReDoS')
+  }
+})
+
 test('1.9 לפני 1.10 בקבוצות — גם כשה-issue של 1.9 חדש יותר', () => {
   const items = [
     item('otzaria', 'v1.10', { updatedAt: '2026-01-01T00:00:00Z' }),

@@ -14,8 +14,15 @@ export const ORG_SERIES = 'org'
 const DATE_LIKE_PATCH = /^\d{4}$/
 const GENERIC_FINAL = new Set(['final', 'ga', 'release', 'stable'])
 
-// 1.10 / v1.10 / 1.10.0 / 1.10.0-rc.1 / 1.10 rc1 / 1.10 beta 2 — לפחות major.minor; לא ספרה או נקודה או אות לפניה
-const DOTTED = /(?<![\d.A-Za-z])[vV]?(\d{1,6})\.(\d{1,6})(?:\.(\d{1,6}))?(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+){0,5})|[\s.]?(alpha|beta|rc|preview|pre|dev|בטא|אלפא)(?![A-Za-zא-ת])(?:[\s.-]?(\d{1,4}))?)?(?![\d])/i
+// 1.10 / v1.10 / 1.10.0 — לפחות major.minor; לא ספרה, נקודה או אות לפניה. הסיומת (pre-release) נקראת בנפרד
+const CORE = /(?<![\d.A-Za-z])[vV]?(\d{1,6})\.(\d{1,6})(?!\d)/g
+// .0 אחרי major.minor (patch)
+const PATCH = /^\.(\d{1,6})(?!\d)/
+// -rc.1 / -beta2 / -foo (מיד אחרי המספר, בלי רווח)
+const HYPHEN_PRE = /^-([0-9A-Za-z.]{1,40})/
+// " rc1" / " beta 2" / ".rc.1" / " בטא"
+const STAGE_PRE = /^[\s.]?(alpha|beta|rc|preview|pre|dev|בטא|אלפא)(?![A-Za-zא-ת])/i
+const STAGE_NUM = /^[\s.-]?(\d{1,4})(?!\d)/
 // "גרסה 2" / "version 2" / "v2" — מספר שלם רק אחרי מילת גרסה, כדי ש"2026" או "ספרינט 3" לא ייחשבו גרסה
 const KEYWORD_INT = /(?:(?:גרסה|גרסא|גירסה|גירסא)|(?<![A-Za-z])(?:version|release|ver|v))\.?\s*(\d{1,6})(?![\d.])/i
 const STAGE_FROM_HE = { בטא: 'beta', אלפא: 'alpha' }
@@ -25,17 +32,36 @@ const STAGE_FROM_HE = { בטא: 'beta', אלפא: 'alpha' }
  * @returns {{ raw: string, canonical: string, major: number, minor: number, patch: number, pre: Array<string|number> } | null}
  */
 export function extractVersion(text) {
-  const s = String(text ?? '')
-  const m = DOTTED.exec(s)
-  if (m) {
+  const s = String(text ?? '').slice(0, 300)
+  CORE.lastIndex = 0
+  let m
+  while ((m = CORE.exec(s))) {
+    let tail = s.slice(CORE.lastIndex)
+    const patchM = PATCH.exec(tail)
+    const patch = patchM ? patchM[1] : null
     // 29.11.2026 הוא תאריך, לא גרסה
-    if (!(m[3] && DATE_LIKE_PATCH.test(m[3]))) {
-      let pre = ''
-      if (m[4] && !GENERIC_FINAL.has(m[4].toLowerCase())) pre = m[4]
-      else if (m[5]) pre = `${STAGE_FROM_HE[m[5]] || m[5].toLowerCase()}${m[6] ? `.${m[6]}` : ''}`
-      const parsed = parseSemver(`${m[1]}.${m[2]}.${m[3] ?? 0}${pre ? `-${pre}` : ''}`)
-      if (parsed) return { raw: m[0].trim(), canonical: formatSemver(parsed), ...parsed }
+    if (patch && DATE_LIKE_PATCH.test(patch)) continue
+    if (patchM) tail = tail.slice(patchM[0].length)
+    let pre = ''
+    let consumed = ''
+    const h = HYPHEN_PRE.exec(tail)
+    if (h) {
+      const word = h[1].replace(/\.+$/, '')
+      if (word && !word.split('.').some((seg) => !seg)) {
+        consumed = `-${word}`
+        if (!GENERIC_FINAL.has(word.toLowerCase())) pre = word
+      }
+    } else {
+      const st = STAGE_PRE.exec(tail)
+      if (st) {
+        consumed = st[0]
+        const num = STAGE_NUM.exec(tail.slice(st[0].length))
+        if (num) consumed += num[0]
+        pre = `${STAGE_FROM_HE[st[1]] || st[1].toLowerCase()}${num ? `.${num[1]}` : ''}`
+      }
     }
+    const parsed = parseSemver(`${m[1]}.${m[2]}.${patch ?? 0}${pre ? `-${pre}` : ''}`)
+    if (parsed) return { raw: `${m[0]}${patchM ? patchM[0] : ''}${consumed}`.trim(), canonical: formatSemver(parsed), ...parsed }
   }
   const k = KEYWORD_INT.exec(s)
   if (k) {
@@ -57,7 +83,7 @@ export function productOf(repo, products = {}) {
 // ===== טבלת מיפוי מאושרת =====
 
 const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z?)?$/
+const isIsoDate = (v) => typeof v === 'string' && v.length <= 40 && /^\d{4}-\d{2}-\d{2}/.test(v) && Number.isFinite(Date.parse(v))
 const normTitle = (t) => String(t ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
 const mapKey = (repo, milestone) => `${String(repo).toLowerCase()}\u0000${normTitle(milestone)}`
 
@@ -82,7 +108,7 @@ export function validateMilestoneMap(data) {
     if (typeof row.milestone !== 'string' || !row.milestone.trim() || row.milestone.length > 200) errors.push(`${at}: כותרת Milestone חסרה או ארוכה מדי.`)
     if (typeof row.orgVersion !== 'string' || !parseSemver(row.orgVersion)) errors.push(`${at}: orgVersion אינו גרסה תקינה (למשל 1.10.0).`)
     if (typeof row.approvedBy !== 'string' || !row.approvedBy.trim()) errors.push(`${at}: חסר approvedBy — שורה לא מאושרת אינה נכנסת לטבלה.`)
-    if (typeof row.approvedAt !== 'string' || !ISO_DATE_RE.test(row.approvedAt)) errors.push(`${at}: approvedAt חייב להיות תאריך ISO (YYYY-MM-DD).`)
+    if (!isIsoDate(row.approvedAt)) errors.push(`${at}: approvedAt חייב להיות תאריך ISO (YYYY-MM-DD).`)
     if (row.note != null && (typeof row.note !== 'string' || row.note.length > 500)) errors.push(`${at}: note חייב להיות טקסט קצר.`)
     if (typeof row.repo === 'string' && typeof row.milestone === 'string') {
       const k = mapKey(row.repo, row.milestone)

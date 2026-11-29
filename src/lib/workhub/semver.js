@@ -10,7 +10,8 @@
  *   פחות מזהים = קטן, כשכל השאר שווה (rc < rc.1).
  */
 const STAGE_RANK = Object.freeze({ dev: 0, snapshot: 0, nightly: 0, alpha: 1, a: 1, beta: 2, b: 2, preview: 3, pre: 3, rc: 4, cr: 4 })
-const SEMVER_RE = /^[vV]?(\d{1,9})(?:\.(\d{1,9}))?(?:\.(\d{1,9}))?(?:-([0-9A-Za-z.-]{1,64}))?(?:\+[0-9A-Za-z.-]{1,64})?$/
+const NUM_RE = /^\d{1,9}$/
+const TAIL_RE = /^[0-9A-Za-z.-]{1,64}$/ // pre-release / build: תווים חוקיים בלבד
 
 /**
  * @typedef {{ major: number, minor: number, patch: number, pre: Array<string|number> }} Semver
@@ -28,11 +29,25 @@ function parsePre(text) {
 /** @returns {Semver|null} null כשהמחרוזת אינה גרסה תקינה */
 export function parseSemver(input) {
   if (typeof input !== 'string') return null
-  const m = SEMVER_RE.exec(input.trim())
-  if (!m) return null
-  const pre = m[4] ? parsePre(m[4]) : []
-  if (m[4] && !pre.length) return null
-  return { major: Number(m[1]), minor: Number(m[2] ?? 0), patch: Number(m[3] ?? 0), pre }
+  let rest = input.trim()
+  if (rest.length > 140) return null
+  const plus = rest.indexOf('+')
+  if (plus !== -1) {
+    if (!TAIL_RE.test(rest.slice(plus + 1))) return null
+    rest = rest.slice(0, plus)
+  }
+  let pre = []
+  const dash = rest.indexOf('-')
+  if (dash !== -1) {
+    const preText = rest.slice(dash + 1)
+    if (!TAIL_RE.test(preText)) return null
+    pre = parsePre(preText)
+    if (!pre.length) return null
+    rest = rest.slice(0, dash)
+  }
+  const parts = rest.replace(/^[vV]/, '').split('.')
+  if (parts.length > 3 || !parts.every((x) => NUM_RE.test(x))) return null
+  return { major: Number(parts[0]), minor: Number(parts[1] ?? 0), patch: Number(parts[2] ?? 0), pre }
 }
 
 /** "1.10.0" או "1.10.0-rc.1" (בלי v ובלי מטא-דאטה) — המפתח הקנוני של גרסה */
