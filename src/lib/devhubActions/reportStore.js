@@ -7,22 +7,32 @@
  */
 import AppReport from '../../models/AppReport.js'
 import { getProduct, productOf } from '../app-reports/products.js'
+import { currentRepoOf, reportIssueRef } from '../devhub/reportIssueRef.js'
 
 export function createReportStore({ connect }) {
   return {
-    /** {repo:'Otzaria/<name>', issueNumber, pending} — בלי שום פרט של המדווח */
+    /**
+     * {repo:'Otzaria/<name>', issueNumber, pending, url} — בלי שום פרט של המדווח. עם מספר: המיקום הנוכחי של ה-issue (אחרי Transfer —
+     * הריפו החדש, גם כשאינו של מוצר); בלי מספר (ממתין לקישור): הריפו של המוצר, שבו הקישור נעשה.
+     */
     async load(reportId) {
       await connect()
-      const doc = await AppReport.findOne({ reportId }).select('reportId product issueNumber issuePending').lean()
+      const doc = await AppReport.findOne({ reportId }).select('reportId product issueNumber issueRepo issuePending').lean()
       if (!doc) return null
-      return { repo: getProduct(productOf(doc)).repo, issueNumber: doc.issueNumber ?? null, pending: Boolean(doc.issuePending) && doc.issueNumber == null }
+      const ref = reportIssueRef(doc)
+      return {
+        repo: ref ? currentRepoOf(doc) : getProduct(productOf(doc)).repo,
+        issueNumber: doc.issueNumber ?? null,
+        pending: Boolean(doc.issuePending) && doc.issueNumber == null,
+        url: ref?.url ?? null,
+      }
     },
     async link({ reportId, issueNumber, issueUrl }) {
       await connect()
       const now = new Date()
       const r = await AppReport.updateOne(
         { reportId, issuePending: true, issueNumber: null, $or: [{ issueLeaseUntil: null }, { issueLeaseUntil: { $lt: now } }] },
-        { $set: { issueNumber, issueUrl, mergedIntoExisting: true, issueCheckedAt: null, issuePending: false, issueError: null, 'triage.state': 'held', 'triage.linkedIssue': issueNumber, 'triage.decidedAt': now, 'triage.awaitingReply': false, 'triage.questionsPending': false, 'triage.followUp': null } },
+        { $set: { issueNumber, issueUrl, issueRepo: null, issueNodeId: null, mergedIntoExisting: true, issueCheckedAt: null, issuePending: false, issueError: null, 'triage.state': 'held', 'triage.linkedIssue': issueNumber, 'triage.decidedAt': now, 'triage.awaitingReply': false, 'triage.questionsPending': false, 'triage.followUp': null } },
       )
       return r.modifiedCount === 1
     },
