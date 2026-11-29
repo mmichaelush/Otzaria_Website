@@ -114,3 +114,12 @@ test('a missing GraphQL mutation payload cannot be reported as successful', asyn
   await assert.rejects(gh.execute([{ kind: 'graphql', query: 'mutation{transferIssue{issue{url}}}', variables: {} }]), /mutation returned no result/)
   assert.equal(calls.length, 1)
 })
+
+test('isAssignable: 204 = ניתן לשיוך, 404 = לא, כל תשובה אחרת = שגיאה (לא "לא")', async () => {
+  const { impl, calls } = fakeFetch((url) => (url.endsWith('/dev-a') ? { status: 204, body: null } : url.endsWith('/ghost') ? { status: 404, body: {} } : { status: 500, body: {} }))
+  const gh = createActionsGithub({ readToken: 'r', fetchImpl: impl })
+  assert.equal(await gh.isAssignable('otzaria', 'dev-a'), true)
+  assert.equal(await gh.isAssignable('otzaria', 'ghost'), false)
+  assert.match(calls[0].url, /\/repos\/Otzaria\/otzaria\/assignees\/dev-a$/)
+  await assert.rejects(() => gh.isAssignable('otzaria', 'boom'))
+})
