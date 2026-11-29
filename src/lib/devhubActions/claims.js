@@ -57,6 +57,25 @@ export function createClaimStore({ getCollection, now = Date.now, maxActive = MA
       return activeClaim(await c.findOne({ _id: workId }))
     },
 
+    /** התפיסות הפעילות של משתמש (לתצוגת "המשימות שלי"): [{ workId, by, at, repo, number }], קריאה בלבד */
+    async listByUser(by) {
+      const c = await collection()
+      const docs = await c.find({ byLower: lower(by) }).limit(maxActive * 10).toArray()
+      return docs.map((d) => ({ workId: d._id, repo: d.repo ?? null, number: d.number ?? null, ...activeClaim(d) }))
+    },
+
+    /** התפיסות הפעילות של כמה פריטים (workId = node id): Map<workId, {by, at, source}>; קריאה בלבד */
+    async getMany(workIds) {
+      const ids = [...new Set((workIds || []).filter((id) => typeof id === 'string' && id))]
+      const out = new Map()
+      if (!ids.length) return out
+      const c = await collection()
+      for (let i = 0; i < ids.length; i += 500) {
+        for (const d of await c.find({ _id: { $in: ids.slice(i, i + 500) }, by: { $ne: null } }).toArray()) out.set(d._id, activeClaim(d))
+      }
+      return out
+    },
+
     /**
      * תפיסה אטומית. @returns {{ok:true, claim}|{ok:false, reason:'held'|'quota', holder?:string}}
      */

@@ -9,6 +9,7 @@
  */
 import { toPrRow } from '../devhub/prWaiting.js'
 import { issueMetaFromNode } from '../devhub/issueMeta.js'
+import { PROJECT_NUMBER, PROJECT_OWNER } from '../devhub/projectFields.js'
 import { resolveVersion, buildMilestoneIndex } from './versions.js'
 
 export const DEFAULT_ORG = 'Otzaria'
@@ -86,6 +87,12 @@ export function ciFromRollupState(state) {
 
 // ===== שדות משותפים =====
 
+/** הערך של שדה "ממתין" בלוח העבודה (מתחזק / מדווח / סוקר / מחבר ה-PR / תלות / החלטה / הפצה), או null */
+export function projectWaitingOf(node) {
+  const item = (node?.projectItems?.nodes || []).find((n) => n?.project?.number === PROJECT_NUMBER && n.project.owner?.login === PROJECT_OWNER)
+  return item?.waiting?.name ?? null
+}
+
 function boardFields(node, repoDesc) {
   const meta = issueMetaFromNode(node)
   const effort = (node?.issueFieldValues?.nodes || []).find((v) => v?.field?.name === 'Effort')?.name
@@ -96,6 +103,7 @@ function boardFields(node, repoDesc) {
     area: meta.area || repoArea,
     areaSource: meta.area ? 'project' : repoArea ? 'repo' : null,
     status: meta.status ?? null,
+    waitingField: projectWaitingOf(node),
     projectItemId: meta.projectItemId,
   }
 }
