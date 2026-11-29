@@ -5,6 +5,8 @@
 // התשובה תלוית-צופה ולכן private, no-store. המטמון בשרת מפוצל לפי מחלקת ההרשאה (src/lib/workhub/cache.js).
 import catalog from '@/data/developers/catalog.json'
 import milestoneData from '@/data/workhub/milestone-versions.json'
+import labelKindsData from '@/data/workhub/label-kinds.json'
+import { createLabelKinds } from '@/lib/workhub/labelKinds'
 import { isDevhubEnabled } from '@/lib/devhub/flags'
 import { githubErrorInfo } from '@/lib/devhub/githubErrors'
 import { devhubGithubContext, devhubSession } from '@/lib/devhub/serverContext'
@@ -30,7 +32,7 @@ export async function GET(request) {
     if (!ctx.configured) return json({ error: 'not_configured', message: 'החיבור ל-GitHub אינו מוגדר בשרת (GITHUB_DEVHUB_TOKEN).' }, 503)
     const envelope = await fetchWork({
       github: ctx.github, access: ctx.access, org: ctx.config.org, ...parsed.value,
-      catalogRepos: catalog.repos, milestoneData,
+      catalogRepos: catalog.repos, milestoneData, labelKinds: createLabelKinds(labelKindsData).map,
     })
     // כל המאגרים נכשלו: אין מה להציג — קוד שגיאה אמיתי (429 / 502) עם אותה מעטפת, כדי שהממשק יציג את הסיבות
     const failed = envelope.repos.filter((r) => !r.ok)

@@ -6,6 +6,8 @@
 import catalog from '@/data/developers/catalog.json'
 import newcomerTasks from '@/data/developers/newcomer-tasks.json'
 import milestoneData from '@/data/workhub/milestone-versions.json'
+import labelKindsData from '@/data/workhub/label-kinds.json'
+import { createLabelKinds } from '@/lib/workhub/labelKinds'
 import connectDB from '@/lib/db'
 import { isDevhubEnabled } from '@/lib/devhub/flags'
 import { githubErrorInfo } from '@/lib/devhub/githubErrors'
@@ -38,7 +40,7 @@ export async function GET(request) {
     if (!ctx.configured) return json({ error: 'not_configured', message: 'החיבור ל-GitHub אינו מוגדר בשרת (GITHUB_DEVHUB_TOKEN).' }, 503)
     const envelope = await fetchMine({
       github: ctx.github, access: ctx.access, org: ctx.config.org, identity: ctx.identity ?? null, claims,
-      catalogRepos: catalog.repos, milestoneData, starterKeys, ...parsed.value,
+      catalogRepos: catalog.repos, milestoneData, labelKinds: createLabelKinds(labelKindsData).map, starterKeys, ...parsed.value,
     })
     return json(envelope)
   } catch (error) {
