@@ -347,3 +347,47 @@ test('actual writes require a retry key and uncertain partial failures warn befo
   assert.equal(failed.body.uncertain, true)
   assert.match(failed.body.message, /בוצעה בחלקה/)
 })
+
+test('link-report: דיווח שה-issue שלו הועבר — ההרשאה נבדקת בריפו הנוכחי, והתשובה מצביעה על המיקום החדש (ריפו + מספר)', async () => {
+  const reports = { load: async () => ({ repo: 'Otzaria/otzaria-library', issueNumber: 77, pending: false, url: 'https://github.com/Otzaria/otzaria-library/issues/77' }) }
+  const d = deps({ github: fakeGithub({ perms: { 'otzaria-library': 'triage' } }), reports })
+  const r = await handleDevhubAction({ request: req(), body: { action: 'link-report', reportId: 'r1', number: 5, expected: 77 } }, d)
+  assert.equal(r.status, 409)
+  assert.equal(r.body.error, 'report_not_pending')
+  assert.equal(r.body.current, 77)
+  assert.equal(r.body.currentRepo, 'Otzaria/otzaria-library')
+  assert.equal(r.body.currentUrl, 'https://github.com/Otzaria/otzaria-library/issues/77')
+  assert.deepEqual(d.github.calls.perms, [['otzaria-library', 'dev-a']], 'ההרשאה בריפו שבו ה-issue נמצא עכשיו, לא בריפו המוצר')
+  assert.equal(d.github.calls.loads, 0)
+  // בלי הרשאה בריפו הנוכחי — לא נחשף דבר על ה-issue
+  const denied = await handleDevhubAction({ request: req(), body: { action: 'link-report', reportId: 'r1', number: 5, expected: 77 } }, deps({ github: fakeGithub({ perms: { otzaria: 'triage' } }), reports }))
+  assert.equal(denied.status, 403)
+  assert.equal(denied.body.currentUrl, undefined)
+})
+
+test('link-report: דיווח שלא הועבר — כמו קודם (תוכנית לריפו המוצר; דיווח שקושר מחזיר ריפו + מספר + קישור)', async () => {
+  const pending = { load: async () => ({ repo: 'Otzaria/Otzaria_Offline_update', issueNumber: null, pending: true, url: null }), link: async () => true }
+  const d = deps({ github: fakeGithub({ perms: { Otzaria_Offline_update: 'triage' }, state: { repo: 'Otzaria_Offline_update' } }), reports: pending })
+  const r = await handleDevhubAction({ request: req(), body: { action: 'link-report', reportId: 'r1', number: 5, expected: null } }, d)
+  assert.equal(r.status, 200)
+  assert.equal(r.body.plan[0].description, 'קישור הדיווח ל-Otzaria/Otzaria_Offline_update#5')
+  const linked = { load: async () => ({ repo: 'Otzaria/otzaria', issueNumber: 9, pending: false, url: 'https://github.com/Otzaria/otzaria/issues/9' }) }
+  const notPending = await handleDevhubAction({ request: req(), body: { action: 'link-report', reportId: 'r1', number: 5, expected: null } }, deps({ github: fakeGithub({ perms: { otzaria: 'triage' } }), reports: linked }))
+  assert.deepEqual([notPending.body.current, notPending.body.currentRepo, notPending.body.currentUrl], [9, 'Otzaria/otzaria', 'https://github.com/Otzaria/otzaria/issues/9'])
+})
+
+test('triage-decision על issue שהועבר: 409 moved עם הריפו החדש ובלי כתיבה; אותו מספר בריפו אחר אינו אותו issue', async () => {
+  const body = { action: 'triage-decision', repo: 'otzaria', number: 5, decision: 'reject', recommendedArea: 'PDF', expected: { status: 'ממתין לסיווג', area: 'PDF' } }
+  const moved = deps({ github: fakeGithub({ state: { repo: 'otzaria-library', number: 77 }, perms: { otzaria: 'triage', 'otzaria-library': 'read' } }) })
+  const r = await handleDevhubAction({ request: req(), body }, moved)
+  assert.equal(r.status, 409)
+  assert.equal(r.body.error, 'moved')
+  assert.equal(r.body.current, 'otzaria-library')
+  assert.equal(moved.github.calls.execute.length, 0)
+  const sameNumber = deps({ github: fakeGithub({ state: { repo: 'otzaria-library', number: 5 } }) })
+  assert.equal((await handleDevhubAction({ request: req(), body }, sameNumber)).body.error, 'moved')
+  // במיקום הנכון — מתקדם כרגיל (dry-run)
+  const ok = await handleDevhubAction({ request: req(), body }, deps({ github: fakeGithub() }))
+  assert.equal(ok.status, 200)
+  assert.equal(ok.body.result, 'dry-run')
+})

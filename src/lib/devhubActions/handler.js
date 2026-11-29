@@ -185,7 +185,8 @@ export async function handleDevhubAction({ request, body }, deps) {
     }
     let state
     if (def.target === 'report') {
-      if (!report.pending) return finish(fail(409, 'report_not_pending', { current: report.issueNumber ?? null }))
+      // המיקום הנוכחי של ה-issue של הדיווח (ריפו + מספר): מספר לבדו אינו מזהה אחרי Transfer. ההרשאה בריפו הזה כבר נבדקה למעלה.
+      if (!report.pending) return finish(fail(409, 'report_not_pending', report.issueNumber == null ? { current: null } : { current: report.issueNumber, currentRepo: report.repo, currentUrl: report.url ?? null }))
       const issue = await deps.github.loadIssueState(repo, v.number)
       if (!issue) return finish(fail(404, 'issue_not_found'))
       if ((issue.repo && issue.repo.toLowerCase() !== repo.toLowerCase()) || (issue.repoOwner && issue.repoOwner.toLowerCase() !== 'otzaria') || issue.number !== v.number) return await moved(issue.repo)
