@@ -61,3 +61,12 @@ test('כל /library/developers דורש התחברות (protected-routes)', asyn
   assert.equal(isProtectedPath('/library/developers'), true)
   assert.equal(isProtectedPath('/library/developers/repos'), true)
 })
+
+test('לוח העבודה: לשונית member ב-/library/developers/work, פעילה גם על תתי-נתיבים', () => {
+  const work = DEVHUB_SECTIONS.find((s) => s.id === 'work')
+  assert.equal(work.href, '/library/developers/work')
+  assert.equal(work.audience, 'member')
+  assert.ok(devhubTabs({ role: 'user' }).some((s) => s.id === 'work'))
+  assert.equal(activeSectionId('/library/developers/work'), 'work')
+  assert.equal(activeSectionId('/library/developers/work/'), 'work')
+})
