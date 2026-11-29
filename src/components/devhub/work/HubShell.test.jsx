@@ -9,9 +9,17 @@ import HubShell from './HubShell'
 
 vi.setConfig({ testTimeout: 30_000 })
 
-vi.mock('./details/IssueDetailsPanel', () => ({
-  default: ({ item, viewer }) => <div data-testid="panel">פרטי {item.key} / {viewer.login ?? 'אורח'}</div>,
-}))
+// IssueDetailsPanel האמיתי הוא עצמו מגירה (ui/Drawer); הדמיה נאמנה לחוזה: אותה מגירה, אותו returnFocus
+vi.mock('./details/IssueDetailsPanel', async () => {
+  const { default: Drawer } = await import('@/components/ui/Drawer')
+  return {
+    default: ({ item, viewer, onClose, returnFocus }) => (
+      <Drawer title={item.title} onClose={onClose} returnFocus={returnFocus}>
+        <div data-testid="panel">פרטי {item.key} / {viewer.login ?? 'אורח'}</div>
+      </Drawer>
+    ),
+  }
+})
 
 const repo = (name, o = {}) => ({ repo: name, repoHe: name, active: true, fork: false, archived: false, private: false, area: null, maintainers: [], description: null, ...o })
 const VISIBLE = [

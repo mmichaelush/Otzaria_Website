@@ -1,7 +1,5 @@
 'use client'
 
-import Drawer from '@/components/ui/Drawer'
-import Ltr from '@/components/ui/Ltr'
 import IssueDetailsPanel from './details/IssueDetailsPanel'
 
 /**
@@ -16,14 +14,6 @@ export default function DetailsDrawer({ item, viewer, onClose, onChanged }) {
     const key = globalThis.CSS?.escape ? CSS.escape(item.key) : item.key.replace(/["\\#]/g, '\\$&')
     return document.querySelector(`[data-item-key="${key}"]`)
   }
-  return (
-    <Drawer
-      title={<><Ltr>{item.key}</Ltr> · {item.repoHe && item.repoHe !== item.repo ? item.repoHe : item.repo}</>}
-      subtitle={item.title}
-      onClose={onClose}
-      returnFocus={returnFocus}
-    >
-      <IssueDetailsPanel item={item} viewer={viewer} onClose={onClose} onChanged={onChanged} />
-    </Drawer>
-  )
+  // IssueDetailsPanel עצמו הוא המגירה (ui/Drawer): עוטפים אותו בלי מגירה שנייה, כדי שלא יהיו שני dialogs וכפתורי סגירה
+  return <IssueDetailsPanel item={item} viewer={viewer} onClose={onClose} onChanged={onChanged} returnFocus={returnFocus} />
 }

@@ -21,7 +21,8 @@ const GITHUB = /^https:\/\/github\.com\//
  *  - item — השורה מהרשימה; מוצגת מיד, ומוחלפת בפרטים הטריים מהשרת (GET /api/developers/work/issue).
  *  - viewer — רמז בלבד; ההרשאה האמיתית (מה מותר לצופה) מגיעה מהשרת עם הפרטים, והשרת בודק שוב בכל פעולה.
  *  - onChanged — נקראת אחרי כתיבה אמיתית ל-GitHub (לא אחרי תצוגה מקדימה / noop / שגיאה), כדי שהרשימה תתרענן.
- * @param {{ item: any, viewer?: { login?: string|null, canWrite?: boolean }, onClose: () => void, onChanged?: (outcome?: any) => void }} props
+ * returnFocus — אופציונלי: פונקציה שמחזירה את האלמנט שהפוקוס חוזר אליו בסגירה (ברירת מחדל של ui/Drawer: מי שהיה בפוקוס).
+ * @param {{ item: any, viewer?: { login?: string|null, canWrite?: boolean }, onClose: () => void, onChanged?: (outcome?: any) => void, returnFocus?: () => Element|null }} props
  */
 export default function IssueDetailsPanel(props) {
   if (!props.item) return null
@@ -29,7 +30,7 @@ export default function IssueDetailsPanel(props) {
   return <Panel key={`${props.item.nodeId || ''}:${props.item.key}`} {...props} />
 }
 
-function Panel({ item, viewer, onClose, onChanged }) {
+function Panel({ item, viewer, onClose, onChanged, returnFocus }) {
   const d = useWorkDetails(item)
   const [moved, setMoved] = useState(null)
   const data = d.data
@@ -41,7 +42,7 @@ function Panel({ item, viewer, onClose, onChanged }) {
   )
 
   return (
-    <Drawer title={live.title} subtitle={subtitle} onClose={onClose}>
+    <Drawer title={live.title} subtitle={subtitle} onClose={onClose} returnFocus={returnFocus}>
       <div dir="rtl" aria-busy={d.status === 'loading' || d.refreshing} className="flex flex-col gap-6">
         <div className="flex flex-wrap items-center gap-2">
           {GITHUB.test(live.url || '') && <Button variant="outlined" size="sm" href={live.url} external iconEnd="open_in_new">פתיחה ב-GitHub</Button>}
