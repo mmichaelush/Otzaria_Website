@@ -1,0 +1,9 @@
+{
+  "_meta": {
+    "status": "טבלת מיפוי Milestone לגרסת ארגון. ריקה כברירת מחדל: שורה נכנסת רק אחרי אישור מפורש של מתחזק (approvedBy + approvedAt). בלי שורה כאן, כל מאגר ממוין בסדרת הגרסאות של עצמו.",
+    "row": { "repo": "otzaria", "milestone": "אוצריא 1.10", "orgVersion": "1.10.0", "approvedBy": "login", "approvedAt": "YYYY-MM-DD", "note": "אופציונלי" },
+    "products": "אופציונלי: products הוא מיפוי repo→מוצר, כשכמה מאגרים חולקים סדרת גרסאות אחת"
+  },
+  "mappings": [],
+  "products": {}
+}
