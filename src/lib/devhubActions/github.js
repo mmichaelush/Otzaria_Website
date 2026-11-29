@@ -101,6 +101,17 @@ export function createActionsGithub({ readToken, writeToken = null, fetchImpl = 
     return r.data?.role_name || r.data?.permission || null
   }
 
+  /**
+   * האם login הוא משתמש שאפשר לשייך אליו issue במאגר (GET /repos/{o}/{r}/assignees/{login}: 204 = כן, 404 = לא).
+   * הבדיקה של GitHub עצמו (assignable users) — לכללי השיוך האוטומטי, לפני שמציעים שיוך. כל תשובה אחרת = לא ידוע (שגיאה).
+   */
+  async function isAssignable(repo, login) {
+    const r = await read.restStatus(`/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/assignees/${encodeURIComponent(login)}`)
+    if (r.status === 204) return true
+    if (r.status === 404) return false
+    throw new DevhubGithubError(`Unexpected assignable-user check status ${r.status}`, r.status)
+  }
+
   async function write(url, init) {
     if (!writeToken) throw new DevhubGithubError('GITHUB_DEVHUB_ACTIONS_TOKEN missing', 0, { kind: 'auth' })
     let res
@@ -169,5 +180,5 @@ export function createActionsGithub({ readToken, writeToken = null, fetchImpl = 
 
   const execute = async (steps) => (await executeDetailed(steps)).done
 
-  return { loadIssueState, loginById, repositoryId, projectMeta, permission, execute, executeDetailed }
+  return { loadIssueState, loginById, repositoryId, projectMeta, permission, isAssignable, execute, executeDetailed }
 }

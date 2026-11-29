@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "app-report-intake",
+      "nameHe": "דיווח מהתוכנה: קליטה וניתוב למתחזק",
+      "descriptionHe": "issue שנפתח מדיווח אוטומטי של התוכנה: מוסיף ללוח העבודה בשלב \"ממתין לסיווג\" ומנתב לתור המתחזק האחראי למאגר. הניתוב אינו שיוך: המשימה נשארת פנויה.",
+      "priority": 10,
+      "enabled": false,
+      "dryRun": true,
+      "appliesTo": "new-only",
+      "conditions": { "reportSource": "app" },
+      "actions": [
+        { "type": "route-to-maintainer" },
+        { "type": "set-work-stage", "value": "awaiting_triage" }
+      ]
+    },
+    {
+      "id": "crash-priority-high",
+      "nameHe": "קריסה בתוכנה: עדיפות גבוהה",
+      "descriptionHe": "issue עם התווית crash במאגר אוצריא מקבל עדיפות גבוהה, אלא אם מתחזק כבר קבע עדיפות.",
+      "priority": 20,
+      "enabled": false,
+      "dryRun": true,
+      "appliesTo": "new-only",
+      "conditions": { "repoLabel": { "repo": "otzaria", "label": "crash" } },
+      "actions": [
+        { "type": "set-priority", "value": "High" }
+      ]
+    },
+    {
+      "id": "good-first-issue-ready",
+      "nameHe": "משימה לתורמים חדשים: מוכנה לטיפול",
+      "descriptionHe": "issue שסומן good first issue ואין עליו תווית \"ממתין למידע\" נחשב מסווג: השלב \"מוכן לטיפול\". אין שיוך: מי שרוצה יקח.",
+      "priority": 30,
+      "enabled": false,
+      "dryRun": true,
+      "appliesTo": "new-only",
+      "conditions": { "labels": { "all": ["good first issue"], "none": ["needs-info"] } },
+      "actions": [
+        { "type": "set-work-stage", "value": "ready_for_dev" }
+      ]
+    },
+    {
+      "id": "area-website",
+      "nameHe": "תחום לפי מאגר: אתר",
+      "descriptionHe": "issue חדש במאגר האתר מקבל את התחום \"אתר\" אם עדיין לא נקבע תחום.",
+      "priority": 40,
+      "enabled": false,
+      "dryRun": true,
+      "appliesTo": "new-only",
+      "conditions": { "repo": "Otzaria_Website" },
+      "actions": [
+        { "type": "set-area", "value": "אתר" }
+      ]
+    },
+    {
+      "id": "area-library",
+      "nameHe": "תחום לפי מאגר: ספרייה ונתונים",
+      "descriptionHe": "issue חדש במאגר הספרייה מקבל את התחום \"ספרייה ונתונים\" אם עדיין לא נקבע תחום.",
+      "priority": 41,
+      "enabled": false,
+      "dryRun": true,
+      "appliesTo": "new-only",
+      "conditions": { "repo": "otzaria-library" },
+      "actions": [
+        { "type": "set-area", "value": "ספרייה ונתונים" }
+      ]
+    },
+    {
+      "id": "area-linker",
+      "nameHe": "תחום לפי מאגר: קישורים",
+      "descriptionHe": "issue חדש במאגר הלינקר מקבל את התחום \"קישורים\" אם עדיין לא נקבע תחום.",
+      "priority": 42,
+      "enabled": false,
+      "dryRun": true,
+      "appliesTo": "new-only",
+      "conditions": { "repo": "OtzariaLinker" },
+      "actions": [
+        { "type": "set-area", "value": "קישורים" }
+      ]
+    },
+    {
+      "id": "area-icons",
+      "nameHe": "תחום לפי מאגר: עיצוב ואייקונים",
+      "descriptionHe": "issue חדש במאגר האייקונים מקבל את התחום \"עיצוב ואייקונים\" אם עדיין לא נקבע תחום.",
+      "priority": 43,
+      "enabled": false,
+      "dryRun": true,
+      "appliesTo": "new-only",
+      "conditions": { "repo": "otzaria_icons" },
+      "actions": [
+        { "type": "set-area", "value": "עיצוב ואייקונים" }
+      ]
+    },
+    {
+      "id": "existing-add-to-project",
+      "nameHe": "מלאי קיים: הוספה ללוח העבודה",
+      "descriptionHe": "פעולת כמות בלבד, אחרי תצוגה מקדימה ואישור מפורש: issues פתוחים במאגרי הפיילוט שעדיין אינם בלוח העבודה יתווספו אליו בשלב \"ממתין לסיווג\".",
+      "priority": 100,
+      "enabled": false,
+      "dryRun": true,
+      "appliesTo": "existing",
+      "conditions": { "repo": ["otzaria", "otzaria-library", "Otzaria_Website", "OtzariaLinker"] },
+      "actions": [
+        { "type": "add-to-project" }
+      ]
+    }
+  ]
+}
