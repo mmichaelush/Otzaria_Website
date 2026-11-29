@@ -7,6 +7,7 @@ GitHub הוא מקור האמת; אין מסד משימות. נשמרות רק �
 - `GET /api/developers/work?kind=issues|prs&repos=a,b|*&state=open|closed|all&cursor=&refresh=1` → `{ kind, state, items, total, count, partial, reasons[{code,he,repos?}], fetchedAt, stale, hasMore, next, repos[{repo,ok,count,total,truncated,error?}] }`.
   `repos` ריק = המאגרים הפעילים; `*` = כל הנגישים. טעינה הדרגתית: כל עוד `hasMore` שלחו שוב עם `cursor=next` (אותם repos/state). הפריטים עלולים להכיל כפילות בין המשכים (סדר לפי עדכון) — לאחד לפי `key`/`nodeId`. כשל מלא = 429/502 עם אותה מעטפת. `total` = כמות GitHub (לא מה שנטען).
 - `GET|PUT /api/developers/work/prefs` — `{ prefs:{favorites,repoGroups,savedViews,lastFilter}, rev }`; PUT גוף `{ prefs, baseRev? }`, 409 בהתנגשות. תמיד לפי ה-session.
+- `GET /api/developers/work/issue?repo=&number=&kind=issue|pr[&part=comments&cursor=][&refresh=1]` — פרטי משימה אחת לחלונית הפרטים: `item` (WorkItem טרי), `body` (Markdown בלי הערות HTML), `relations`, `linkedPrs`, `history` (אירועי GitHub), `ownLog` (תפיסות/שכפול/פיצול באתר), `actions{available,unavailable}` (availableActions לפי ההרשאה האמיתית), `expected` (הערך הנוכחי לכל פעולה, מאותן הגדרות `definitions*.current`), `repoMeta`, `transferTargets`, `viewer`, `writeMode{actionsEnabled,dryRun}`. `part=comments` — עמוד תגובות אחד (טעינה עצלה). מאגר נסתר = 404 זהה לשאינו קיים; הקישור לדיווח המקורי והאבחון (`report`, `item.reportLink`) ושליפת הדיווח — רק לתפקיד מפתח/מנהל (`hasAppReportsAccess` מה-DB); לצופה אחר גם הקישור שבגוף ה-issue מוסתר.
 - כבוי (404) עם `DEVELOPER_HUB_ENABLED`; 401 בלי session; 503 בלי `GITHUB_DEVHUB_TOKEN`. כל התשובות `private, no-store`.
 
 ## מודולים
@@ -15,11 +16,12 @@ GitHub הוא מקור האמת; אין מסד משימות. נשמרות רק �
 - `versions.js`/`semver.js`: `extractVersion`, `resolveVersion`, `groupByVersion` (מוקדם קודם; "בלי גרסת יעד" אחרון), `compareItemVersions`. הסדרות נפרדות לפי מוצר (ברירת מחדל = מאגר); מיפוי מאושר ב-`src/data/workhub/milestone-versions.json` (ריק).
 - `model.js`: `issueFromNode/prFromNode` (GraphQL), `fromIssueRow/fromPrRow` (שורות קיימות של האזור), `classifySource`.
 - `cache.js`: `invalidateWorkCache(repo?)` — **לקרוא אחרי כל כתיבה מוצלחת ב-devhubActions** (מוחק מטמון בכל המחלקות ועוקף את מטמון github.js).
+- `details.js` (טהור, שרת): שאילתות GraphQL לפרטים ולתגובות, `bodyView/commentsView/historyView/relationsView/ownLogView/reportView`, `expectedValues`, `actionsView`, `buildDetails`. `detailsService.js`: `loadWorkDetails/loadWorkComments` (I/O מוזרק). `detailsLabels.js`: ניסוחי היסטוריה ושגיאות (נפרד מ-`labels.js` כדי לא להתנגש עם ענף הרשימות; אפשר לאחד).
 - `labels.js`: כל תוויות העברית (enums, סיבות partial, מיון, קיבוץ). אין טקסט עברי של enum בתוך רכיבים.
 
 ## הבדלים מהחוזה (מכוונים)
 - `effort`: ערך הארגון המקורי `Low|Medium|High` (לא S/M/L/XL). `priority`: `Urgent/High/Medium/Low` ← `P0..P3`.
-- `blockedBy` = חוסמים פתוחים וגלויים בלבד. `reportLink` ו-`claim` תמיד `null` (נחברים בשלב אחר).
+- `blockedBy` = חוסמים פתוחים וגלויים בלבד. `reportLink` ו-`claim` תמיד `null` ברשימה; בחלונית הפרטים (`/work/issue`) הם מחושבים לפי הרשאת הצופה.
 - שדות נוספים: `waitingBasis`, `areaSource`, `readyToMerge`, `projectItemId`, `incomplete[]` (רשימות שנקטעו), `closingIssues`, `linkedPrs[].closes`.
 - הפניות (הורה/חוסם/PR מקושר) למאגר שהצופה לא רואה נשמטות מהשורה.
 

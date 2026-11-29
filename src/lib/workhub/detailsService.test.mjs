@@ -110,6 +110,14 @@ test('תגובות: נראות כמו הפרטים (404 אחיד), עמוד אח
   assert.match(dev.comments.items[0].body.text, /r-1/)
 })
 
+test('מספר שאינו קיים: GitHub עונה בשגיאת GraphQL — מתורגם ל-404 אחיד (לא כשל טעינה), גם לתגובות', async () => {
+  const gone = Object.assign(new Error('GitHub GraphQL: Could not resolve to an Issue with the number of 99999.'), { status: 422, kind: 'error' })
+  await rejects(load(fakeGithub({ failWith: gone })), 'not_found', 404)
+  await assert.rejects(loadWorkComments({ github: fakeGithub({ failWith: gone }), access: accessFor(), org: 'Otzaria', target: { repo: 'otzaria', number: 99999, kind: 'issue' } }), (e) => e.code === 'not_found' && e.status === 404)
+  const other = Object.assign(new Error('GitHub GraphQL: something else'), { status: 422, kind: 'error' })
+  await assert.rejects(load(fakeGithub({ failWith: other })), (e) => e.kind === 'error' && !e.code)
+})
+
 test('שגיאת GitHub (מגבלת קצב) מוגשת כמות שהיא — ה-route ממפה ל-429', async () => {
   const err = Object.assign(new Error('rl'), { kind: 'rate-limit', resetAt: Date.now() + 60_000 })
   await assert.rejects(load(fakeGithub({ failWith: err })), (e) => e.kind === 'rate-limit')

@@ -14,6 +14,16 @@ import { listVisibleRepos } from './repos.js'
 
 const notFound = () => new WorkRequestError('not_found', DETAILS_ERROR_TEXT.not_found, 404)
 
+/** GitHub עונה על מספר שאינו קיים בשגיאת GraphQL ("Could not resolve to an Issue...") — זה "לא נמצא", לא כשל טעינה */
+async function readNode(fn) {
+  try {
+    return await fn()
+  } catch (error) {
+    if (/Could not resolve to an? (?:Issue|PullRequest|Repository)/i.test(String(error?.message))) throw notFound()
+    throw error
+  }
+}
+
 const nodeKey = (kind) => (kind === 'pr' ? 'pullRequest' : 'issue')
 
 /** הצומת שחזר מ-GitHub חייב להיות במאגר ובארגון שביקשנו (אחרי העברה GitHub עלול להחזיר מיקום אחר) */
@@ -41,7 +51,7 @@ export async function loadWorkDetails({ github, access, org, target, viewer, dep
   if (!(await access.canSee(repo))) throw notFound()
 
   const query = kind === 'pr' ? prDetailsQuery({ nonce: refresh ? now() : '' }) : issueDetailsQuery({ nonce: refresh ? now() : '' })
-  const data = await github.graphql(query, { owner: org, name: repo, number, meta: Boolean(viewer.hasRole) })
+  const data = await readNode(() => github.graphql(query, { owner: org, name: repo, number, meta: Boolean(viewer.hasRole) }))
   const node = data?.repository?.[nodeKey(kind)]
   if (!matches(node, org, repo, number)) throw notFound()
 
@@ -74,7 +84,7 @@ export async function loadWorkDetails({ github, access, org, target, viewer, dep
 export async function loadWorkComments({ github, access, org, target, viewer = { hasRole: false } }) {
   const { repo, number, kind, cursor = null, refresh = false } = target
   if (!(await access.canSee(repo))) throw notFound()
-  const data = await github.graphql(commentsQuery(kind, { nonce: refresh ? Date.now() : '' }), { owner: org, name: repo, number, after: cursor })
+  const data = await readNode(() => github.graphql(commentsQuery(kind, { nonce: refresh ? Date.now() : '' }), { owner: org, name: repo, number, after: cursor }))
   const node = data?.repository?.[nodeKey(kind)]
   if (!node?.comments) throw notFound()
   return { kind, comments: commentsView(node.comments, { hideReportLinks: !viewer.hasRole }), fetchedAt: new Date().toISOString() }

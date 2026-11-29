@@ -243,18 +243,21 @@ export function historyView(conn, ctx) {
  */
 export function ownLogView({ claimDoc = null, opsDocs = [], canSee }) {
   const out = []
+  const iso = (d) => { const t = new Date(d); return Number.isNaN(t.getTime()) ? null : t.toISOString() }
   for (const h of claimDoc?.history || []) {
     const render = OWN_LOG_TEXT[h.type]
-    if (!render) continue
-    out.push({ id: `claim:${h.type}:${new Date(h.at).toISOString()}`, source: 'site', at: new Date(h.at).toISOString(), actor: h.actor ?? h.by ?? null, text: render({ by: h.by, to: h.to }) })
+    const at = iso(h.at)
+    if (!render || !at) continue
+    out.push({ id: `claim:${h.type}:${at}`, source: 'site', at, actor: h.actor ?? h.by ?? null, text: render({ by: h.by, to: h.to }) })
   }
   for (const op of opsDocs) {
     const target = op.target ? String(op.target) : null
+    const at = iso(op.createdAt)
     if (!target || !canSee(target)) continue
     const render = OWN_LOG_TEXT[op.action]
-    if (!render || !op.createdAt) continue
+    if (!render || !at) continue
     const made = op.status === 'created' && op.result?.number ? `${op.result.repo || target}#${op.result.number}` : null
-    out.push({ id: `op:${op._id}`, source: 'site', at: new Date(op.createdAt).toISOString(), actor: null, text: made ? OWN_LOG_TEXT['created-link']({ ref: made }) : render({ target }) })
+    out.push({ id: `op:${op._id}`, source: 'site', at, actor: null, text: made ? OWN_LOG_TEXT['created-link']({ ref: made }) : render({ target }) })
   }
   return out.sort((a, b) => String(a.at).localeCompare(String(b.at)))
 }
