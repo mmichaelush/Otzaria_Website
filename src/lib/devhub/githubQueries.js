@@ -95,17 +95,10 @@ export async function fetchRepoPrs(github, org, name, { now = Date.now(), access
     if (page === MAX_PR_PAGES) truncated = true
   }
   const heads = new Map(prs.map((pr) => [`${name}:${pr.headRefName}`, pr.number]))
-  // Nested closing references can point into private repositories even when the PR is public.
-  // Filter per viewer after the shared raw GitHub cache; never mutate its objects.
-  const rows = await Promise.all(prs.map(async (pr) => {
-    const refs = pr.closingIssuesReferences?.nodes || []
-    const allowed = await Promise.all(refs.map(async (ref) => {
-      const repo = ref.repository
-      if (!repo?.name || repo.owner?.login?.toLowerCase() !== org.toLowerCase()) return false
-      return repo.name.toLowerCase() === name.toLowerCase() || Boolean(access && await access.canSee(repo.name))
-    }))
-    return toPrRow({ ...pr, repository: pr.repository || { name }, closingIssuesReferences: { nodes: refs.filter((_, i) => allowed[i]) } }, { defaultBranch, heads, now })
-  }))
+  const rows = await Promise.all(prs.map(async (pr) => toPrRow(
+    await filterPrClosingReferences({ ...pr, repository: pr.repository || { name } }, { org, access }),
+    { defaultBranch, heads, now }
+  )))
   return { rows, truncated }
 }
 
