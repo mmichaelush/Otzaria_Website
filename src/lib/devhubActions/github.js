@@ -117,26 +117,44 @@ export function createActionsGithub({ readToken, writeToken = null, fetchImpl = 
 
   const pick = (obj, path) => path.split('.').reduce((o, k) => (o == null ? o : o[k]), obj)
 
-  /** ביצוע צעדי GitHub בתוכנית, לפי הסדר; ערך {fromStep, path} נלקח מתוצאת צעד קודם */
-  async function execute(steps) {
-    const results = {}
+  /**
+   * ביצוע צעדי GitHub בתוכנית, לפי הסדר; ערך {fromStep, path} נלקח מתוצאת צעד קודם.
+   * opts.initialResults — תוצאות צעדים שכבר בוצעו (מיומן הפעולה) ו-opts.onStep(step, data) — נקרא מיד אחרי כל צעד שהצליח
+   * (שמירת התקדמות).
+   * כשל באמצע: השגיאה נושאת error.progress = { done, results } — מה שכבר בוצע.
+   */
+  async function executeDetailed(steps, { initialResults = {}, onStep = null } = {}) {
+    const results = { ...initialResults }
     const done = []
-    for (const step of steps) {
-      if (step.kind === 'graphql') {
-        const variables = Object.fromEntries(Object.entries(step.variables).map(([k, v]) => [k, v && typeof v === 'object' && v.fromStep ? pick(results[v.fromStep], v.path) : v]))
-        const data = await write(`${API}/graphql`, { method: 'POST', body: JSON.stringify({ query: step.query, variables }) })
-        if (!data?.data || Object.values(data.data).every((value) => value == null)) throw new DevhubGithubError('GitHub mutation returned no result; verify the operation before retrying', 0, { kind: 'unavailable' })
-        if (step.id) results[step.id] = data.data
-      } else if (step.kind === 'rest') {
-        const result = await write(`${API}${step.path}`, { method: step.method, body: step.body ? JSON.stringify(step.body) : undefined })
-        if (step.verifyAssignee && !result?.assignees?.some((a) => a.login?.toLowerCase() === step.verifyAssignee.toLowerCase())) {
-          throw new DevhubGithubError('GitHub did not assign the requested user', 422)
-        }
-      } else continue
-      done.push(step.description)
+    try {
+      for (const step of steps) {
+        if (step.kind === 'graphql') {
+          const variables = Object.fromEntries(Object.entries(step.variables).map(([k, v]) => [k, v && typeof v === 'object' && v.fromStep ? pick(results[v.fromStep], v.path) : v]))
+          const data = await write(`${API}/graphql`, { method: 'POST', body: JSON.stringify({ query: step.query, variables }) })
+          if (!data?.data || Object.values(data.data).every((value) => value == null)) throw new DevhubGithubError('GitHub mutation returned no result; verify the operation before retrying', 0, { kind: 'unavailable' })
+          if (step.id) results[step.id] = data.data
+          if (onStep) await onStep(step, data.data)
+        } else if (step.kind === 'rest') {
+          const result = await write(`${API}${step.path}`, { method: step.method, body: step.body ? JSON.stringify(step.body) : undefined })
+          if (step.verifyAssignee && !result?.assignees?.some((a) => a.login?.toLowerCase() === step.verifyAssignee.toLowerCase())) {
+            throw new DevhubGithubError('GitHub did not assign the requested user', 422)
+          }
+          if (step.verifyNoAssignee && result?.assignees?.some((a) => a.login?.toLowerCase() === step.verifyNoAssignee.toLowerCase())) {
+            throw new DevhubGithubError('GitHub did not unassign the requested user', 422)
+          }
+          if (step.id) results[step.id] = result
+          if (onStep) await onStep(step, result)
+        } else continue
+        done.push(step.description)
+      }
+    } catch (error) {
+      if (error && typeof error === 'object') error.progress = { done, results }
+      throw error
     }
-    return done
+    return { done, results }
   }
 
-  return { loadIssueState, repositoryId, projectMeta, permission, execute }
+  const execute = async (steps) => (await executeDetailed(steps)).done
+
+  return { loadIssueState, repositoryId, projectMeta, permission, execute, executeDetailed }
 }

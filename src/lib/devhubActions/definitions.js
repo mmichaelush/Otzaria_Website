@@ -17,18 +17,18 @@ import {
   AREA_FIELD, PRIORITIES, PRIORITY_FIELD_ID, PRIORITY_OPTION_IDS, PROJECT_AREAS, PROJECT_STATUSES, STATUS_FIELD, STATUS_READY,
 } from '../devhub/projectFields.js'
 
-const REPO_RE = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/
+export const REPO_RE = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/
 const LABEL_RE = /^[^\u0000-\u001f,]{1,50}$/
 const REPORT_ID_RE = /^[A-Za-z0-9-]{1,80}$/
 const MAX_LABELS = 10
-const validNumber = (n) => typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= 2147483647
-const validLabels = (list) => Array.isArray(list) && list.length <= 100 && list.every((s) => typeof s === 'string' && LABEL_RE.test(s))
+export const validNumber = (n) => typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= 2147483647
+export const validLabels = (list) => Array.isArray(list) && list.length <= 100 && list.every((s) => typeof s === 'string' && LABEL_RE.test(s))
 
-const sortedSet = (list) => [...new Set((list || []).map(String))].sort()
-const sameList = (a, b) => JSON.stringify(sortedSet(a)) === JSON.stringify(sortedSet(b))
+export const sortedSet = (list) => [...new Set((list || []).map(String))].sort()
+export const sameList = (a, b) => JSON.stringify(sortedSet(a)) === JSON.stringify(sortedSet(b))
 
 /** אימות משותף: מאגר, מספר issue ו-expected (חובה — לזיהוי שינוי בידי מישהו אחר) */
-function baseInput(input) {
+export function baseInput(input) {
   const repo = typeof input?.repo === 'string' ? input.repo : ''
   const number = input?.number
   if (!REPO_RE.test(repo)) return { error: 'מאגר לא תקין' }
@@ -38,7 +38,7 @@ function baseInput(input) {
 }
 
 /** צעדי כתיבה לשדה בחירה של לוח העבודה */
-function projectFieldSteps(state, project, fieldName, value) {
+export function projectFieldSteps(state, project, fieldName, value) {
   const field = project?.fields?.[fieldName]
   const optionId = field?.options?.[value]
   if (!project?.projectId || !field?.id || !optionId) throw Object.assign(new Error(`project field ${fieldName}/${value} not found`), { code: 'project_meta' })
@@ -58,7 +58,7 @@ function projectFieldSteps(state, project, fieldName, value) {
   return steps
 }
 
-const issuePath = (org, repo, number) => `/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/issues/${number}`
+export const issuePath = (org, repo, number) => `/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/issues/${number}`
 
 function selectAction({ id, label, field, options, stateKey }) {
   return {
