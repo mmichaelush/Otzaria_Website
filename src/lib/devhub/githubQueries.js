@@ -64,6 +64,20 @@ const REPO_PRS_QUERY = `query($owner:String!,$name:String!,$cursor:String){repos
  defaultBranchRef{name}
  pullRequests(states:OPEN,first:50,after:$cursor,orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{${PR_FIELDS}}}}}`
 
+/** Filter nested issue references per viewer without changing shared cached GitHub objects.
+ * The caller must authorize the source PR before invoking this helper.
+ */
+export async function filterPrClosingReferences(pr, { org, access } = {}) {
+  const sourceRepo = pr.repository?.name
+  const refs = pr.closingIssuesReferences?.nodes || []
+  const allowed = await Promise.all(refs.map(async (ref) => {
+    const repo = ref.repository
+    if (!org || !repo?.name || repo.owner?.login?.toLowerCase() !== org.toLowerCase()) return false
+    return repo.name.toLowerCase() === sourceRepo?.toLowerCase() || Boolean(access && await access.canSee(repo.name))
+  }))
+  return { ...pr, closingIssuesReferences: { nodes: refs.filter((_, i) => allowed[i]) } }
+}
+
 /** כל ה-PR הפתוחים של מאגר אחד (עד 100), כשורות מסווגות */
 export async function fetchRepoPrs(github, org, name, { now = Date.now(), access } = {}) {
   const prs = []
