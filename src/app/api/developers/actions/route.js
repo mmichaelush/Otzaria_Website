@@ -19,6 +19,7 @@ import { createReportRelocator } from '@/lib/devhubActions/reportRelocation'
 import { handleDevhubAction } from '@/lib/devhubActions/handler'
 import { createReportStore } from '@/lib/devhubActions/reportStore'
 import { createMongoIdempotencyStore } from '@/lib/devhubActions/idempotency'
+import { invalidateWorkCache } from '@/lib/workhub/cache'
 
 export const dynamic = 'force-dynamic'
 
@@ -29,6 +30,10 @@ const reports = { ...createReportStore({ connect: connectDB }), ...createReportR
 const claims = createClaimStore({ getCollection: async () => (await connectDB()).connection.collection(CLAIMS_COLLECTION) })
 const ledger = createOpsLedger({ getCollection: async () => (await connectDB()).connection.collection(OPS_COLLECTION) })
 const siteOps = createSiteOps({ claims })
+
+/** Repos named by an action request: the item, a transfer / clone target, a linked PR or child, split targets. */
+const touchedRepos = (body) => [...new Set([body.repo, body.targetRepo, body.prRepo, body.childRepo, ...(Array.isArray(body.targets) ? body.targets.map((t) => t?.repo) : [])]
+  .filter((r) => typeof r === 'string' && r))]
 
 export async function POST(request) {
   const json = (body, status) => Response.json(body, { status, headers: NO_STORE })
@@ -61,8 +66,14 @@ export async function POST(request) {
       // Each request costs several reads from the shared GitHub quota; 30 a minute per user covers real use.
       rateLimit: (userId) => checkRateLimit(`user:${userId}`, 'devhub-actions', 30, 'minute'),
     })
-    // The page reads are cached for a minute per process: drop them once a write really happened.
-    if (result.body?.result === 'done' && !result.body.replay) getDevhubGithub(config)?.clear()
+    // The page reads are cached for a minute per process: drop them once a write really happened (or may have: partial / unknown).
+    if ((result.body?.result === 'done' && !result.body.replay) || result.body?.error === 'partial_failure' || result.body?.uncertain) {
+      getDevhubGithub(config)?.clear()
+      // The Work Hub list cache (all permission classes) of every repo the request touched; unknown repos drop everything.
+      const repos = touchedRepos(body)
+      if (repos.length) repos.forEach((repo) => invalidateWorkCache(repo))
+      else invalidateWorkCache()
+    }
     return json(result.body, result.status)
   } catch {
     console.error('[devhub-action] request failed before completion')
