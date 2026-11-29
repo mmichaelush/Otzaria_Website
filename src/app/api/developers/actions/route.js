@@ -9,7 +9,7 @@ import { checkSameOrigin, readJson } from '@/lib/corrections/http'
 import { getDevhubGithubConfig } from '@/lib/devhub/flags'
 import { getDevhubGithub } from '@/lib/devhub/github'
 import { checkRateLimit } from '@/lib/rate-limit'
-import { getViewerGithubIdentity } from '@/lib/devhub/identity'
+import { getLinkedGithubAccount } from '@/lib/devhub/identity'
 import { actionsWriteToken, isActionsEnabled } from '@/lib/devhubActions/flags'
 import { createExtendedGithub } from '@/lib/devhubActions/githubExt'
 import { createClaimStore, CLAIMS_COLLECTION } from '@/lib/devhubActions/claims'
@@ -50,7 +50,8 @@ export async function POST(request) {
         await connectDB()
         return User.findById(sessionUser.id).select('role roles').lean()
       },
-      getIdentity: (sessionUser) => getViewerGithubIdentity(sessionUser),
+      // The handler derives the live login from the stored numeric id on every request (loginById); the stored login is audit-only.
+      getIdentity: (sessionUser) => getLinkedGithubAccount(sessionUser),
       github: readToken ? createExtendedGithub({ readToken, writeToken: actionsWriteToken() }) : null,
       reports,
       claims,

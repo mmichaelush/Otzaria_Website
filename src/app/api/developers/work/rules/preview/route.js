@@ -43,7 +43,8 @@ export async function POST(request) {
         await connectDB()
         return User.findById(sessionUser.id).select('role roles').lean()
       },
-      getIdentity: (sessionUser) => getViewerGithubIdentity(sessionUser),
+      // The login (permission checks, mentions) is the CURRENT login of the linked numeric id, never the stored one.
+      getIdentity: (sessionUser) => getViewerGithubIdentity(sessionUser, { github: getDevhubGithub(config) }),
       // טוקן הקריאה בלבד: לתצוגה המקדימה אין טוקן כתיבה בכלל
       github: readToken ? createActionsGithub({ readToken, writeToken: null }) : null,
       canViewFor: (identity) => {

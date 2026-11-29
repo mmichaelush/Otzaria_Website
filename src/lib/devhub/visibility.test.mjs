@@ -4,7 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRepoAccess, orgRepoIndex } from './visibility.js'
-import { getViewerGithubIdentity, GITHUB_IDENTITY_AVAILABLE } from './identity.js'
+import { getLinkedGithubAccount, getViewerGithubIdentity } from './identity.js'
 import { createFakeGithub, orgRepos } from './testing/fakeGithub.js'
 
 const REPOS = orgRepos({ otzaria: false, 'Secret-Repo': true, other: true })
@@ -55,9 +55,11 @@ test('orgRepoIndex: עמודי המשך עד שעמוד קצר מ-100', async ()
   assert.equal(idx.get('last').private, true)
 })
 
-test('identity: עד מיזוג #324 — אין זהות (null); עם resolver מוזרק — רק login תקין', async () => {
-  assert.equal(GITHUB_IDENTITY_AVAILABLE, false)
-  assert.equal(await getViewerGithubIdentity({ id: 'u1' }), null)
+test('identity: בלי session או בלי קישור — אין זהות (null); עם resolver מוזרק — רק login תקין (המסלול מול ה-DB: identity.wired.int.test.mjs)', async () => {
+  assert.equal(await getViewerGithubIdentity(null), null)
+  assert.equal(await getViewerGithubIdentity({ id: 'u1' }, { resolve: async () => null }), null, 'משתמש בלי חשבון מקושר')
+  assert.deepEqual(await getLinkedGithubAccount({ id: 'u1' }, { resolve: async () => ({ id: 7, login: null }) }), { id: 7, login: null }, 'ה-id מספיק לפעולות; login נגזר מה-id')
+  assert.equal(await getLinkedGithubAccount({ id: 'u1' }, { resolve: async () => ({ id: -3, login: 'x' }) }), null, 'id לא תקין')
   assert.equal(await getViewerGithubIdentity(null, { resolve: async () => ({ id: 1, login: 'a' }) }), null)
   assert.deepEqual(await getViewerGithubIdentity({ id: 'u1' }, { resolve: async () => ({ id: 7, login: 'dev-a' }) }), { id: 7, login: 'dev-a' })
   assert.equal(await getViewerGithubIdentity({ id: 'u1' }, { resolve: async () => ({ id: 7, login: null }) }), null)
