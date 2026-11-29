@@ -9,6 +9,7 @@
 import { createDevhubGithub, createTtlCache, DevhubGithubError } from '../devhub/github.js'
 import { issueMetaFromNode } from '../devhub/issueMeta.js'
 import { AREA_FIELD, PROJECT_NUMBER, STATUS_FIELD } from '../devhub/projectFields.js'
+import { GITHUB_LOGIN_RE } from '../devhub/visibility.js'
 
 const API = 'https://api.github.com'
 const TIMEOUT_MS = 20_000
@@ -69,6 +70,18 @@ export function createActionsGithub({ readToken, writeToken = null, fetchImpl = 
   async function loadIssueState(repo, number) {
     const data = await read.graphql(ISSUE_STATE_QUERY, { owner: org, name: repo, number })
     return issueStateFromNode(data?.repository?.issue)
+  }
+
+  /**
+   * The CURRENT login of a numeric GitHub account id, fresh from GitHub, or null. Logins are mutable (and can be
+   * taken over by someone else after a rename); the id stored by the account link is not. Only a response for the
+   * same id with a well-formed login is trusted.
+   */
+  async function loginById(id) {
+    if (!Number.isSafeInteger(id) || id <= 0) return null
+    const r = await read.restStatus(`/user/${id}`)
+    const login = r.data?.login
+    return r.status === 200 && r.data?.id === id && typeof login === 'string' && GITHUB_LOGIN_RE.test(login) ? login : null
   }
 
   async function repositoryId(name) {
@@ -138,5 +151,5 @@ export function createActionsGithub({ readToken, writeToken = null, fetchImpl = 
     return done
   }
 
-  return { loadIssueState, repositoryId, projectMeta, permission, execute }
+  return { loadIssueState, loginById, repositoryId, projectMeta, permission, execute }
 }

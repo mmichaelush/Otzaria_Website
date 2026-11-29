@@ -5,8 +5,9 @@
  *  2. הגנת CSRF: Origin / Sec-Fetch-Site מאותו אתר (checkSameOrigin, כמו ב-API המתנדבים) — אחרת 403
  *  3. session — אחרת 401;  תפקיד מה-DB (מפתח / מנהל כללי, hasAppReportsAccess) — אחרת 403
  *  4. פעולה מוכרת (400) ומתג הפעולה (403 action_disabled);  אימות קלט (400)
- *  5. חשבון GitHub מקושר (403 github_not_linked) והרשאה שלו במאגר היעד, טרייה מ-GitHub (403 github_permission);
- *     בהעברה — גם במאגר היעד החדש
+ *  5. חשבון GitHub מקושר (403 github_not_linked): הזהות היא ה-id המספרי, וה-login נלקח ממנו טרי מ-GitHub בכל בקשה;
+ *     הרשאה שלו במאגר היעד, טרייה (403 github_permission) — לפני שנקרא כל מצב של issue (בלי הבדל 404/403
+ *     שמגלה issues או מאגרים פרטיים); בהעברה — גם במאגר היעד החדש. תקרת בקשות למשתמש (429) לפני כל פנייה ל-GitHub
  *  6. idempotency: מפתח חובה לכתיבה; claim משותף ב-MongoDB, קשור למשתמש/קלט/מצב dry-run; הרשאה נבדקת גם בחזרה
  *  7. זיהוי שינוי: expected (הערך שהמשתמש ראה) מול המצב הנוכחי ב-GitHub — שונה: 409 conflict ("שונה בידי מישהו אחר");
  *     כבר בערך הרצוי: noop בלי כתיבה
@@ -42,7 +43,10 @@ const MESSAGES = {
   report_not_pending: 'הדיווח כבר נפתח או קושר ל-issue, ולכן אי אפשר לקשר אותו מכאן.',
   repo_mismatch: 'אפשר לקשר את הדיווח רק ל-issue במאגר של המוצר שלו.',
   project_meta: 'לא נמצאו השדות של לוח העבודה ב-GitHub.',
+  rate_limited: 'יותר מדי פעולות בזמן קצר. נסו שוב בעוד דקה.',
 }
+/** Upstream error text goes to the server log: strip anything that looks like a GitHub credential. */
+const redactSecrets = (text) => String(text || '').replace(/(?:Bearer|token)\s+\S+|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/gi, '[redacted]')
 const fail = (status, error, extra = {}) => ({ status, body: { ok: false, error, message: MESSAGES[error] || error, ...extra } })
 
 /** Idempotency is scoped to this server process. Pending entries cannot expire or be evicted. */
@@ -100,7 +104,9 @@ export async function handleDevhubAction({ request, body }, deps) {
   const session = await deps.getSession()
   if (!session?.user?.id) return fail(401, 'unauthorized')
 
-  const audit = { action: body?.action ?? null, actorUserId: String(session.user.id), actorKind: 'human-via-site', actorLogin: null, repo: body?.repo ?? null, number: body?.number ?? null, reportId: body?.reportId ?? null }
+  // Raw body fields are attacker-controlled: only short scalars reach the log.
+  const scalar = (v) => (typeof v === 'string' ? v.slice(0, 100) : typeof v === 'number' && Number.isFinite(v) ? v : null)
+  const audit = { action: scalar(body?.action), actorUserId: String(session.user.id), actorKind: 'human-via-site', actorLogin: null, repo: scalar(body?.repo), number: scalar(body?.number), reportId: scalar(body?.reportId) }
   const finish = (res, extra = {}) => {
     const entry = { ...audit, ...extra, status: res.status, outcome: res.body.result || res.body.error, at: new Date().toISOString() }
     if (res.status >= 400) logger.warn('[devhub-action]', JSON.stringify(entry))
@@ -110,6 +116,8 @@ export async function handleDevhubAction({ request, body }, deps) {
 
   const user = await deps.loadUser(session.user)
   if (!user || !hasAppReportsAccess(user)) return finish(fail(403, 'forbidden_role'))
+  // Our own endpoint burns the shared GitHub read quota; a per-user budget is spent before any GitHub call.
+  if (deps.rateLimit && !deps.rateLimit(String(session.user.id))) return finish(fail(429, 'rate_limited'))
   const def = typeof body?.action === 'string' && Object.hasOwn(ACTIONS, body.action) ? ACTIONS[body.action] : null
   if (!def) return finish(fail(400, 'unknown_action'))
   if (!isActionEnabled(def.id, env)) return finish(fail(403, 'action_disabled'))
@@ -118,49 +126,74 @@ export async function handleDevhubAction({ request, body }, deps) {
   if (v.error) return finish(fail(400, 'invalid_input', { message: v.error }))
   if (!deps.github) return finish(fail(503, 'not_configured'))
   const identity = await deps.getIdentity(session.user)
-  if (!identity?.login) return finish(fail(403, 'github_not_linked'))
-  audit.actorLogin = identity.login
+  // The numeric id from the account link is the identity; a login alone is mutable and re-usable by someone else.
+  if (!identity || !Number.isSafeInteger(identity.id) || identity.id <= 0) return finish(fail(403, 'github_not_linked'))
 
   const githubFailure = (error, uncertain = false) => {
     const info = githubErrorInfo(error)
     const { title, description } = describeGithubError(info)
-    return finish({ status: info.kind === 'rate-limit' ? 429 : 502, body: { ok: false, error: `github_${info.kind}`, message: `${title}. ${description}${uncertain ? ' ייתכן שהפעולה בוצעה בחלקה. בדקו ב-GitHub לפני ניסיון חדש.' : ''}`, uncertain, resetAt: info.resetAt } }, { githubError: String(error?.message || '').slice(0, 200) })
+    return finish({ status: info.kind === 'rate-limit' ? 429 : 502, body: { ok: false, error: `github_${info.kind}`, message: `${title}. ${description}${uncertain ? ' ייתכן שהפעולה בוצעה בחלקה. בדקו ב-GitHub לפני ניסיון חדש.' : ''}`, uncertain, resetAt: info.resetAt } }, { githubError: redactSecrets(error?.message).slice(0, 200) })
   }
+
+  // The login used for permission checks, mentions and attribution is resolved from the id on every request.
+  let actorLogin
+  try {
+    actorLogin = await deps.github.loginById(identity.id)
+  } catch (error) {
+    return githubFailure(error)
+  }
+  if (!actorLogin) return finish(fail(403, 'github_not_linked'))
+  audit.actorLogin = actorLogin
+  if (identity.login && identity.login.toLowerCase() !== actorLogin.toLowerCase()) audit.storedLogin = identity.login
 
   const dryRun = isDryRunForced(env) || body.dryRun === true || !actionsWriteToken(env)
   const key = body.idempotencyKey ? `${session.user.id}:${dryRun ? 'preview' : 'write'}:${body.idempotencyKey}` : null
-  const fingerprint = JSON.stringify({ action: def.id, actorLogin: identity.login.toLowerCase(), ...v })
+  const fingerprint = JSON.stringify({ action: def.id, actorId: identity.id, ...v })
 
   try {
-    // ===== המצב הנוכחי (טרי) והמאגר שעליו נבדקת ההרשאה =====
-    let state
+    // ===== המאגר שעליו נבדקת ההרשאה =====
+    let report = null
     let repo
     if (def.target === 'report') {
-      const report = await deps.reports?.load(v.reportId)
+      report = await deps.reports?.load(v.reportId)
       if (!report) return finish(fail(404, 'report_not_found'))
       const [owner, name] = String(report.repo).split('/')
       if (owner !== 'Otzaria' || !name) return finish(fail(400, 'repo_mismatch'))
       repo = name
-      if (!report.pending) return finish(fail(409, 'report_not_pending', { current: report.issueNumber ?? null }))
-      const issue = await deps.github.loadIssueState(repo, v.number)
-      if (!issue) return finish(fail(404, 'issue_not_found'))
-      if ((issue.repo && issue.repo.toLowerCase() !== repo.toLowerCase()) || (issue.repoOwner && issue.repoOwner.toLowerCase() !== 'otzaria') || issue.number !== v.number) return finish(fail(409, 'moved', { current: issue.repo }))
-      state = { repo: report.repo, issueNumber: report.issueNumber ?? null }
     } else {
       repo = v.repo
-      state = await deps.github.loadIssueState(repo, v.number)
-      if (!state) return finish(fail(404, 'issue_not_found'))
-      if ((state.repo && state.repo.toLowerCase() !== repo.toLowerCase()) || (state.repoOwner && state.repoOwner.toLowerCase() !== 'otzaria') || state.number !== v.number) return finish(fail(409, 'moved', { current: state.repo }))
     }
 
     // ===== הרשאה ב-GitHub של החשבון המקושר — במאגר, ובהעברה גם ביעד =====
-    const have = await deps.github.permission(repo, identity.login)
+    // Before any issue state is read: otherwise 404 vs 403, counts and "moved" would reveal private issues.
+    const have = await deps.github.permission(repo, actorLogin)
     if (!permissionAtLeast(have, def.permission)) return finish(fail(403, 'github_permission', { repo, need: def.permission }))
     if (def.secondRepo) {
-      const target = v[def.secondRepo]
-      const haveTarget = await deps.github.permission(target, identity.login)
-      if (!permissionAtLeast(haveTarget, def.permission)) return finish(fail(403, 'github_permission', { repo: target, need: def.permission }))
-      state.targetRepositoryId = await deps.github.repositoryId(target)
+      const haveTarget = await deps.github.permission(v[def.secondRepo], actorLogin)
+      if (!permissionAtLeast(haveTarget, def.permission)) return finish(fail(403, 'github_permission', { repo: v[def.secondRepo], need: def.permission }))
+    }
+
+    // ===== המצב הנוכחי (טרי) =====
+    // The destination of a moved issue is named only if the actor may already see it.
+    const moved = async (newRepo) => {
+      let seen = null
+      try { seen = permissionAtLeast(await deps.github.permission(newRepo, actorLogin), 'read') ? newRepo : null } catch { /* hidden */ }
+      return finish(fail(409, 'moved', seen ? { current: seen } : {}))
+    }
+    let state
+    if (def.target === 'report') {
+      if (!report.pending) return finish(fail(409, 'report_not_pending', { current: report.issueNumber ?? null }))
+      const issue = await deps.github.loadIssueState(repo, v.number)
+      if (!issue) return finish(fail(404, 'issue_not_found'))
+      if ((issue.repo && issue.repo.toLowerCase() !== repo.toLowerCase()) || (issue.repoOwner && issue.repoOwner.toLowerCase() !== 'otzaria') || issue.number !== v.number) return await moved(issue.repo)
+      state = { repo: report.repo, issueNumber: report.issueNumber ?? null }
+    } else {
+      state = await deps.github.loadIssueState(repo, v.number)
+      if (!state) return finish(fail(404, 'issue_not_found'))
+      if ((state.repo && state.repo.toLowerCase() !== repo.toLowerCase()) || (state.repoOwner && state.repoOwner.toLowerCase() !== 'otzaria') || state.number !== v.number) return await moved(state.repo)
+    }
+    if (def.secondRepo) {
+      state.targetRepositoryId = await deps.github.repositoryId(v[def.secondRepo])
       if (!state.targetRepositoryId) return finish(fail(404, 'issue_not_found', { message: 'מאגר היעד לא נמצא.' }))
     }
 
@@ -181,7 +214,7 @@ export async function handleDevhubAction({ request, body }, deps) {
         }
 
         // ===== התוכנית =====
-        const ctx = { org: 'Otzaria', actorLogin: identity.login, project: null }
+        const ctx = { org: 'Otzaria', actorLogin, project: null }
         if (PROJECT_ACTIONS.has(def.id) && !(def.id === 'triage-decision' && v.decision === 'reject')) ctx.project = await deps.github.projectMeta()
         let steps
         try {

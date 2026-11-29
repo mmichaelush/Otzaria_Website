@@ -33,7 +33,8 @@ export async function devhubGithubContext() {
   const config = getDevhubGithubConfig()
   const github = getDevhubGithub(config)
   if (!github) return { configured: false, session, config }
-  const identity = await getViewerGithubIdentity(session?.user)
+  // The login comes fresh from the stored numeric id (identity.js): a stale or re-used login never widens access.
+  const identity = await getViewerGithubIdentity(session?.user, { github })
   return {
     configured: true,
     session,

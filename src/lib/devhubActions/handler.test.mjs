@@ -29,6 +29,7 @@ function fakeGithub({ state = {}, perms = { otzaria: 'triage' }, repoIds = { 'ot
   const issue = { issueId: 'I_1', number: 5, repo: 'otzaria', state: 'OPEN', updatedAt: 't', labels: ['bug'], assignees: [], projectItemId: 'PVTI_1', status: 'ממתין לסיווג', area: 'PDF', priority: null, ...state }
   return {
     calls,
+    async loginById(id) { return id === 1 ? 'dev-a' : null },
     async loadIssueState() { calls.loads += 1; return issue },
     async permission(repo, login) { calls.perms.push([repo, login]); return perms[repo] ?? null },
     async repositoryId(name) { return repoIds[name] ?? null },

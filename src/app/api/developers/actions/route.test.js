@@ -43,4 +43,25 @@ describe('POST /api/developers/actions', () => {
     expect(res.status).toBe(403)
     expect((await res.json()).error).toBe('csrf_rejected')
   })
+  test('per-user rate limit: the 31st request in a minute is refused with 429 before any GitHub call', async () => {
+    process.env.DEVELOPER_HUB_ENABLED = '1'
+    process.env.DEVELOPER_HUB_ACTIONS_ENABLED = '1'
+    process.env.DEVELOPER_HUB_ACTION_SET_AREA = '1'
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    getServerSession.mockResolvedValue({ user: { id: 'u-rate-limited' } })
+    const post = () => POST(new Request('https://otzaria.org/api/developers/actions', {
+      method: 'POST', headers: { origin: 'https://otzaria.org', 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'set-area', repo: 'otzaria', number: 5, value: 'PDF', expected: null }),
+    }))
+    try {
+      const statuses = []
+      for (let i = 0; i < 31; i += 1) statuses.push((await post()).status)
+      expect(statuses.slice(0, 30).every((s) => s !== 429)).toBe(true)
+      expect(statuses[30]).toBe(429)
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      delete process.env.DEVELOPER_HUB_ACTION_SET_AREA
+      getServerSession.mockResolvedValue({ user: { id: 'u1' } })
+    }
+  })
 })
