@@ -180,7 +180,7 @@ export default async function proxy(req, event) {
 
   // Check before withAuth: it otherwise redirects guests before invoking its handler.
   // Rewriting to an absent route returns a real 404 before the library's Suspense boundary starts streaming.
-  if (isDevhubPath(path) && !isDevhubEnabled()) return NextResponse.rewrite(new URL('/developers-hub-disabled', req.url));
+  if ((isDevhubPath(path) && !isDevhubEnabled()) || (isActionsPath(path) && !isActionsEnabled())) return NextResponse.rewrite(new URL('/developers-hub-disabled', req.url));
 
   // העברה ללוגיקת ההרשאות הקיימת.
   return authProxy(req, event);
