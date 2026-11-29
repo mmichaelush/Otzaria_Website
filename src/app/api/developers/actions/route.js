@@ -11,7 +11,11 @@ import { getDevhubGithub } from '@/lib/devhub/github'
 import { checkRateLimit } from '@/lib/rate-limit'
 import { getViewerGithubIdentity } from '@/lib/devhub/identity'
 import { actionsWriteToken, isActionsEnabled } from '@/lib/devhubActions/flags'
-import { createActionsGithub } from '@/lib/devhubActions/github'
+import { createExtendedGithub } from '@/lib/devhubActions/githubExt'
+import { createClaimStore, CLAIMS_COLLECTION } from '@/lib/devhubActions/claims'
+import { createOpsLedger, OPS_COLLECTION } from '@/lib/devhubActions/opsLedger'
+import { createSiteOps } from '@/lib/devhubActions/siteOps'
+import { createReportRelocator } from '@/lib/devhubActions/reportRelocation'
 import { handleDevhubAction } from '@/lib/devhubActions/handler'
 import { createReportStore } from '@/lib/devhubActions/reportStore'
 import { createMongoIdempotencyStore } from '@/lib/devhubActions/idempotency'
@@ -20,7 +24,11 @@ export const dynamic = 'force-dynamic'
 
 const NO_STORE = { 'cache-control': 'private, no-store' }
 const idempotency = createMongoIdempotencyStore({ getCollection: async () => (await connectDB()).connection.collection('devhub_action_requests') })
-const reports = createReportStore({ connect: connectDB })
+const reports = { ...createReportStore({ connect: connectDB }), ...createReportRelocator({ connect: connectDB }) }
+// טבלאות הבקרה של ההרחבות: תפיסות (claims) ויומן משבצות לשכפול/פיצול — ראו claims.js ו-opsLedger.js
+const claims = createClaimStore({ getCollection: async () => (await connectDB()).connection.collection(CLAIMS_COLLECTION) })
+const ledger = createOpsLedger({ getCollection: async () => (await connectDB()).connection.collection(OPS_COLLECTION) })
+const siteOps = createSiteOps({ claims })
 
 export async function POST(request) {
   const json = (body, status) => Response.json(body, { status, headers: NO_STORE })
@@ -43,8 +51,11 @@ export async function POST(request) {
         return User.findById(sessionUser.id).select('role roles').lean()
       },
       getIdentity: (sessionUser) => getViewerGithubIdentity(sessionUser),
-      github: readToken ? createActionsGithub({ readToken, writeToken: actionsWriteToken() }) : null,
+      github: readToken ? createExtendedGithub({ readToken, writeToken: actionsWriteToken() }) : null,
       reports,
+      claims,
+      ledger,
+      siteOps,
       idempotency,
       // Each request costs several reads from the shared GitHub quota; 30 a minute per user covers real use.
       rateLimit: (userId) => checkRateLimit(`user:${userId}`, 'devhub-actions', 30, 'minute'),
