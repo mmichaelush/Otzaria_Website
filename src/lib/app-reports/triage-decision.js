@@ -5,7 +5,7 @@ import AppReport from '../../models/AppReport.js';
 import { storedEmailPattern } from '../validation-utils.js';
 import { issueHtmlUrl } from './github.js';
 import { buildOutboundComment } from './inbound.js';
-import { getProduct, productFilter, productOf } from './products.js';
+import { getProduct, issueFilter, productOf } from './products.js';
 import { githubFor, loadReportFile, loadReportImage, publishReport } from './service.js';
 import { MAX_TRIAGE_RUNS, UNLINKED, isSharedTriageIssue, heldRepliesAfterLastQuestion, requestRetriage, runTriageFollowUp, validateTriageDecision } from './triage.js';
 
@@ -157,7 +157,7 @@ export async function applyTriageDecision(reportId, raw, deps) {
     : {};
   // המדווח כבר קיבל מייל סגירה על הכפילות הזו (מדיווח אחר): לא שולחים שוב
   const notified = d.linkIssue && doc.reporterEmail && await AppReport.exists({
-    ...productFilter(productOf(doc)), issueNumber: d.linkIssue, reporterEmail: storedEmailPattern(doc.reporterEmail), notifiedClosedAt: { $ne: null },
+    ...issueFilter(productOf(doc), d.linkIssue), reporterEmail: storedEmailPattern(doc.reporterEmail), notifiedClosedAt: { $ne: null },
   });
   const claimed = await AppReport.updateOne(claim, {
     $set: { ...UNLINKED, ...link, ...(notified ? { notifiedClosedAt: now } : {}), issuePending: false, issueError: null, triage: decided },
@@ -193,9 +193,9 @@ async function followUp(doc, deps) {
 }
 
 async function commentQuestions(doc, mail, deps) {
-  if (!mail.sent || !doc?.issueNumber) return;
-  const github = githubFor(deps, productOf(doc));
-  await github?.createComment(doc.issueNumber, buildOutboundComment({ reportId: doc.reportId, subject: mail.subject, message: mail.message }))
+  if (!mail.sent || !mail.issueNumber || !doc) return;
+  const github = githubFor(deps, mail.product);
+  await github?.createComment(mail.issueNumber, buildOutboundComment({ reportId: doc.reportId, subject: mail.subject, message: mail.message }))
     .catch((err) => console.error(`App report ${doc.reportId}: triage contact comment failed:`, err?.message));
 }
 

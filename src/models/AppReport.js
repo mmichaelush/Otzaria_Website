@@ -116,6 +116,19 @@ const TriageSchema = new mongoose.Schema({
   },
 }, { _id: false });
 
+// מיקום קודם של ה-issue, לפני העברה לריפו אחר (transfer.js)
+const IssueLocationSchema = new mongoose.Schema({
+  product: { type: String, default: null },
+  repo: { type: String, required: true },
+  issueNumber: { type: Number, required: true },
+  issueUrl: { type: String, default: null },
+  issueNodeId: { type: String, default: null },
+  movedAt: { type: Date, required: true },
+  // webhook | sync | reconcile
+  source: { type: String, default: null },
+  deliveryId: { type: String, default: null },
+}, { _id: false });
+
 const AppReportSchema = new mongoose.Schema({
   reportId: { type: String, required: true, unique: true },
   schema: { type: Number, default: 1 },
@@ -144,6 +157,14 @@ const AppReportSchema = new mongoose.Schema({
 
   issueNumber: { type: Number, default: null },
   issueUrl: { type: String, default: null },
+  // null = הריפו של המוצר. ריפו שאינו ממופה למוצר (issue שהועבר אליו) נשמר כאן בשמו המלא,
+  // והדיווח יוצא מכל השאילתות של מוצר+מספר — כדי שלא יתערבב עם issue באותו מספר בריפו המוצר.
+  issueRepo: { type: String, default: null },
+  issueNodeId: { type: String, default: null },
+  locationHistory: { type: [IssueLocationSchema], default: undefined },
+  // GitHub לא מצא את ה-issue (404/410) — לבדיקה ב-reconcile, לעולם לא נחשב סגירה
+  issueLocationStatus: { type: String, enum: ['needs-reconcile', null], default: null },
+  issueLocationError: { type: String, default: null },
   issueState: { type: String, enum: ['open', 'closed', null], default: null },
   issueStateReason: { type: String, default: null },
   issueClosedAt: { type: Date, default: null },
@@ -179,6 +200,8 @@ const AppReportSchema = new mongoose.Schema({
 // מספרי issue וחתימות אינם ייחודיים בין מוצרים (ריפו נפרד לכל מוצר)
 AppReportSchema.index({ product: 1, signatureHash: 1 });
 AppReportSchema.index({ product: 1, issueNumber: 1 });
+AppReportSchema.index({ issueRepo: 1, issueNumber: 1 });
+AppReportSchema.index({ 'locationHistory.deliveryId': 1 }, { sparse: true });
 AppReportSchema.index({ issuePending: 1, issueAttemptAt: 1, createdAt: 1 });
 AppReportSchema.index({ createdAt: -1 });
 AppReportSchema.index({ 'triage.state': 1, 'triage.requestedAt': 1 }, { sparse: true });

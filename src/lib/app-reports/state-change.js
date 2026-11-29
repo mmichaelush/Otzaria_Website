@@ -4,7 +4,7 @@
  */
 import AppReport from '../../models/AppReport.js';
 import { buildUnsubscribeUrl } from './unsubscribe.js';
-import { DEFAULT_PRODUCT, getProduct, productFilter } from './products.js';
+import { DEFAULT_PRODUCT, getProduct, issueFilter } from './products.js';
 import { normalizeEmailInput } from '../validation-utils.js';
 
 export const CLOSURE_KINDS = Object.freeze(['completed', 'not_planned', 'duplicate', 'other']);
@@ -116,12 +116,15 @@ export async function handleIssueStateChange(issue, deps) {
   const Model = deps.Model || AppReport;
   const now = deps.now || new Date();
   const product = deps.product || DEFAULT_PRODUCT;
-  const filter = { ...productFilter(product), issueNumber: issue.number };
+  const filter = issueFilter(product, issue.number);
 
   if (issue.state !== 'open' && issue.state !== 'closed') {
     throw new Error('GitHub returned an unknown issue state');
   }
-  await Model.updateMany(filter, { $set: issueStateFields(issue, now), $inc: { issueStateRevision: 1 } });
+  // קריאה מוצלחת במיקום הזה מוכיחה שה-issue קיים: 404 קודם (needs-reconcile) היה זמני
+  await Model.updateMany(filter, {
+    $set: { ...issueStateFields(issue, now), issueLocationStatus: null, issueLocationError: null }, $inc: { issueStateRevision: 1 },
+  });
 
   if (issue.state !== 'closed') {
     return { transition: 'open', notified: 0, failed: 0 };
@@ -140,7 +143,7 @@ export async function handleIssueStateChange(issue, deps) {
   for (const group of groups) {
     const ids = group.reports.map((r) => r._id);
     // תפיסה אטומית לפני השליחה: ריצה מקבילה לא תשלח שוב
-    const claim = await Model.updateMany({ _id: { $in: ids }, notifiedClosedAt: null }, { $set: { notifiedClosedAt: now } });
+    const claim = await Model.updateMany({ ...filter, _id: { $in: ids }, issueState: 'closed', notifiedClosedAt: null }, { $set: { notifiedClosedAt: now } });
     if (!claim.modifiedCount) continue;
 
     const first = group.reports[0];
