@@ -85,7 +85,7 @@ async function loadPage({ github, org, kind, state, repo, cursor, generation, ct
   return { items, total: conn.totalCount ?? items.length, hasNext: Boolean(conn.pageInfo?.hasNextPage), endCursor: conn.pageInfo?.endCursor ?? null }
 }
 
-function failureReason(info) {
+export function failureReason(info) {
   if (info.kind === 'rate-limit') return reasonOf('rate_limit', { resetAt: info.resetAt })
   if (info.kind === 'unavailable') return reasonOf('github_unavailable')
   return reasonOf('repo_failed')

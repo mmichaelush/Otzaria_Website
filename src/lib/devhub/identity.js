@@ -1,30 +1,49 @@
 /**
  * הזהות ב-GitHub של הצופה באזור המפתחים — מתאם דק אחד, כדי שהתלות תהיה במקום אחד.
  *
- * מקור האמת יהיה getGithubIdentity(user) מ-src/lib/githubLink.js, שמגיע ב-PR "קישור אופציונלי לחשבון
- * GitHub" (ענף feat/github-account-link, #324). עד שהוא ימוזג אין באתר קישור חשבונות, ולכן כאן
- * מוחזר תמיד null — והאזור מתנהג כמו לצופה בלי חשבון מקושר:
- *   - "המשימות שלי" / "ה-PR שלי" מציגים הסבר שהקישור עוד לא זמין (בלי נתונים);
- *   - מאגרים פרטיים לא מוצגים (visibility.js).
+ * מקור האמת: חשבון ה-GitHub שהמשתמש קישר לחשבון האתר (src/lib/githubLink.js, #324). נשמר רק ה-id המספרי היציב
+ * (githubId) וה-login לתצוגה. ה-login ב-GitHub משתנה (שינוי שם) ויכול לעבור למישהו אחר, ולכן כל צרכן
+ * (חיפוש, בדיקת הרשאה במאגר, "שלי") גוזר את ה-login הנוכחי מה-id דרך GET /user/{id} (getViewerGithubIdentity
+ * עם github), ולא משתמש בשדה השמור. בלי חשבון מקושר (או כשהקישור נותק / החשבון נמחק ב-GitHub) — אין זהות:
+ * האזור מתנהג כמו לצופה בלי חשבון, כלומר רק מאגרים ציבוריים ובלי "שלי" (הודעה "קשרו חשבון GitHub").
  *
- * אחרי מיזוג #324 — להחליף את defaultResolve בזה (ולמחוק את ההערה):
- *   import connectDB from '../db.js'
- *   import User from '../../models/User.js'
- *   import { getGithubIdentity } from '../githubLink.js'
- *   async function defaultResolve(sessionUser) {
- *     if (!sessionUser?.id) return null
- *     await connectDB()
- *     return getGithubIdentity(await User.findById(sessionUser.id).select('githubId githubLogin').lean())
- *   }
- * ולהעביר את GITHUB_IDENTITY_AVAILABLE ל-true. הקוראים (serverContext, והפעולות ב-handler) מעבירים github כדי
- * שה-login יילקח טרי לפי ה-id המספרי (ראו getViewerGithubIdentity) ולא מהשדה השמור.
+ * שני מתאמים:
+ *   getLinkedGithubAccount — מה שנשמר באתר ({id, login|null}), בלי פנייה ל-GitHub. לפעולות הכתיבה
+ *     (devhubActions/handler.js), שגוזרות בעצמן את ה-login מה-id בכל בקשה.
+ *   getViewerGithubIdentity — {id, login} עם login טרי ותקין (נכנס לשאילתות חיפוש), או null. לקריאות.
  */
 import { GITHUB_LOGIN_RE } from './visibility.js'
 
-export const GITHUB_IDENTITY_AVAILABLE = false
+/**
+ * הקישור השמור של המשתמש ב-DB. טעינה עצלה של ה-DB והמודל, כדי שייבוא המודול (בדיקות, לקוח) לא יפתח חיבור.
+ * משתמש שנמחק, מזהה session לא תקין, או משתמש בלי githubId — null.
+ */
+const OBJECT_ID_RE = /^[a-f0-9]{24}$/i
 
-async function defaultResolve() {
-  return null
+async function defaultResolve(sessionUser) {
+  const userId = sessionUser?.id
+  // מזהה שאינו ObjectId לא יכול להיות משתמש קיים: חוזרים לפני כל טעינת DB (גם חוסך את ייבוא mongoose)
+  if (typeof userId !== 'string' || !OBJECT_ID_RE.test(userId)) return null
+  const [{ default: connectDB }, { default: User }, { getGithubIdentity }] = await Promise.all([
+    import('../db.js'), import('../../models/User.js'), import('../githubLink.js'),
+  ])
+  await connectDB()
+  return getGithubIdentity(await User.findById(userId).select('githubId githubLogin').lean())
+}
+
+const validId = (id) => Number.isSafeInteger(id) && id > 0
+
+/**
+ * הקישור השמור (id מספרי + login שמור, ייתכן ישן), בלי פנייה ל-GitHub. ה-login כאן לתצוגה/יומן בלבד —
+ * לעולם לא להשתמש בו להרשאה או לחיפוש.
+ * @param {{ id?: string } | null | undefined} sessionUser
+ * @param {{ resolve?: (user: any) => Promise<{id:number, login:string|null}|null> }} [deps]
+ * @returns {Promise<{ id: number, login: string|null } | null>}
+ */
+export async function getLinkedGithubAccount(sessionUser, { resolve = defaultResolve } = {}) {
+  if (!sessionUser) return null
+  const identity = await resolve(sessionUser)
+  return identity && validId(identity.id) ? { id: identity.id, login: typeof identity.login === 'string' ? identity.login : null } : null
 }
 
 /**
@@ -32,16 +51,15 @@ async function defaultResolve() {
  * belong to someone else). Search queries, repository permission checks and "mine" views must use the CURRENT
  * login of the stored numeric id. With `github` the login is resolved fresh from `GET /user/{id}`; any failure
  * (deleted account, id mismatch, rate limit) degrades to "no linked identity" - the public-only view.
+ * Production callers always pass `github`; without it only the stored login is validated (tests / id-only callers).
  * @param {{ id?: string } | null | undefined} sessionUser
  * @param {{ resolve?: (user: any) => Promise<{id:number, login:string|null}|null>, github?: { restStatus: Function } | null }} [deps]
  * @returns {Promise<{ id: number, login: string } | null>} רק זהות עם login תקין (הוא נכנס לשאילתות חיפוש)
  */
 export async function getViewerGithubIdentity(sessionUser, { resolve = defaultResolve, github = null } = {}) {
-  if (!sessionUser) return null
-  const identity = await resolve(sessionUser)
+  const identity = await getLinkedGithubAccount(sessionUser, { resolve })
   if (!identity) return null
   if (github) {
-    if (!Number.isSafeInteger(identity.id) || identity.id <= 0) return null
     try {
       const r = await github.restStatus(`/user/${identity.id}`)
       const login = r?.data?.login

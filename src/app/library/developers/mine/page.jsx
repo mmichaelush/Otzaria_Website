@@ -1,5 +1,5 @@
 // "שלי": המשימות שמשויכות לצופה, ה-PR שפתח וה-PR שממתינים לסקירה שלו — לפי חשבון ה-GitHub המקושר.
-// תלוי ב-PR #324 (קישור חשבון GitHub): עד שימוזג, identity.js מחזיר null והדף מציג הסבר בלבד, בלי פנייה ל-GitHub.
+// לפי חשבון ה-GitHub המקושר (#324, identity.js). בלי חשבון מקושר: הודעה "קשרו חשבון GitHub" בלבד, בלי פנייה ל-GitHub.
 import EmptyState from '@/components/ui/EmptyState'
 import Notice from '@/components/ui/Notice'
 import { GithubLoadError, GithubNotConfigured, VisibilityNote } from '@/components/developers/GithubStates'
@@ -8,7 +8,6 @@ import TaskList from '@/components/developers/TaskList'
 import catalog from '@/data/developers/catalog.json'
 import { repoAreas, repoHebrewNames } from '@/lib/devhub/catalog'
 import { describeGithubError, githubErrorInfo } from '@/lib/devhub/githubErrors'
-import { GITHUB_IDENTITY_AVAILABLE } from '@/lib/devhub/identity'
 import { fetchMyPrs, fetchMyTasks } from '@/lib/devhub/mine'
 import { devhubGithubContext } from '@/lib/devhub/serverContext'
 
@@ -27,9 +26,7 @@ export default async function DevelopersMinePage() {
       <EmptyState
         icon="link_off"
         title="אין חשבון GitHub מקושר"
-        description={GITHUB_IDENTITY_AVAILABLE
-          ? 'כדי לראות כאן את המשימות וה-PR שלך, קשרו חשבון GitHub באזור האישי.'
-          : 'קישור חשבון GitHub לאתר עדיין אינו זמין. כשיתווסף, יופיעו כאן המשימות שמשויכות אליך וה-PR שלך.'}
+        description="כדי לראות כאן את המשימות וה-PR שלך, קשרו חשבון GitHub באזור האישי."
       />
     )
   }

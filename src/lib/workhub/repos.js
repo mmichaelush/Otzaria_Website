@@ -66,7 +66,7 @@ export async function listOrgRepos(github, org) {
 /**
  * המאגרים שהצופה רשאי לראות. מסודר לפי שם תצוגה בעברית.
  * @param {{ github: {rest:Function}, access: {canSee:(repo:string)=>Promise<boolean>}, org: string, catalogRepos?: object[], now?: number }} p
- * @returns {Promise<{ repos: RepoDescriptor[], truncated: boolean }>}
+ * @returns {Promise<{ repos: RepoDescriptor[], truncated: boolean, hiddenPrivate: string[] }>}  hiddenPrivate — שמות מאגרים פרטיים שהצופה לא רואה (להחרגה בחיפוש; לא מוצגים לצופה)
  */
 export async function listVisibleRepos({ github, access, org, catalogRepos = [], now = Date.now() }) {
   const { repos: raw, truncated } = await listOrgRepos(github, org)
@@ -75,7 +75,8 @@ export async function listVisibleRepos({ github, access, org, catalogRepos = [],
   const repos = raw.filter((_, i) => flags[i])
     .map((r) => describeRepo(r, catalog.get(String(r.name).toLowerCase()) || null, { now }))
     .sort((a, b) => compareHe(a.repoHe, b.repoHe) || a.repo.localeCompare(b.repo))
-  return { repos, truncated }
+  const hiddenPrivate = raw.filter((r, i) => !flags[i] && r.private).map((r) => r.name)
+  return { repos, truncated, hiddenPrivate }
 }
 
 /**
