@@ -7,6 +7,8 @@ import connectDB from '@/lib/db'
 import User from '@/models/User'
 import { checkSameOrigin, readJson } from '@/lib/corrections/http'
 import { getDevhubGithubConfig } from '@/lib/devhub/flags'
+import { getDevhubGithub } from '@/lib/devhub/github'
+import { checkRateLimit } from '@/lib/rate-limit'
 import { getViewerGithubIdentity } from '@/lib/devhub/identity'
 import { actionsWriteToken, isActionsEnabled } from '@/lib/devhubActions/flags'
 import { createActionsGithub } from '@/lib/devhubActions/github'
@@ -32,7 +34,8 @@ export async function POST(request) {
     return json({ ok: false, error: 'invalid_input', message: 'גוף הבקשה אינו תקין.' }, error.status === 413 ? 413 : 400)
   }
   try {
-    const readToken = getDevhubGithubConfig().token
+    const config = getDevhubGithubConfig()
+    const readToken = config.token
     const result = await handleDevhubAction({ request, body: body || {} }, {
       getSession: () => getServerSession(authOptions),
       loadUser: async (sessionUser) => {
@@ -43,7 +46,11 @@ export async function POST(request) {
       github: readToken ? createActionsGithub({ readToken, writeToken: actionsWriteToken() }) : null,
       reports,
       idempotency,
+      // Each request costs several reads from the shared GitHub quota; 30 a minute per user covers real use.
+      rateLimit: (userId) => checkRateLimit(`user:${userId}`, 'devhub-actions', 30, 'minute'),
     })
+    // The page reads are cached for a minute per process: drop them once a write really happened.
+    if (result.body?.result === 'done' && !result.body.replay) getDevhubGithub(config)?.clear()
     return json(result.body, result.status)
   } catch {
     console.error('[devhub-action] request failed before completion')
