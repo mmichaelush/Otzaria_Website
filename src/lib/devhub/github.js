@@ -184,7 +184,8 @@ export function createDevhubGithub({
 
   /** GraphQL — שאילתות קריאה בלבד (mutation נדחה כאן, לפני הרשת) */
   function graphql(query, variables = {}) {
-    if (/^\s*mutation\b/i.test(query)) throw new Error('developer hub is read-only: GraphQL mutations are not allowed')
+    // Not anchored: a leading `# comment` line or a second operation must not slip a mutation past the guard.
+    if (/\bmutation\b/i.test(query)) throw new Error('developer hub is read-only: GraphQL mutations are not allowed')
     return cache.wrap(`GQL ${query}\n${JSON.stringify(variables)}`, async () => {
       const r = await send(`${API}/graphql`, { method: 'POST', body: JSON.stringify({ query, variables }) })
       if (!r.ok) throw fail('GraphQL', r)
@@ -205,7 +206,12 @@ export function createDevhubGithub({
     return { ...rate }
   }
 
-  return { rest, restStatus, graphql, rateLimit }
+  /** Drops cached reads (after a successful write, so the next page load is not up to a minute stale). */
+  function clear() {
+    cache.clear()
+  }
+
+  return { rest, restStatus, graphql, rateLimit, clear }
 }
 
 // ===== מופע משותף לשרת =====
