@@ -118,15 +118,32 @@ export function memoryClaims({ maxActive = 3 } = {}) {
   }
 }
 
+// The account link stores a numeric GitHub id; the handler derives the live login from it (security fix F2).
+// Tests keep writing identity as {id, login}: a non-numeric id is mapped to a stable numeric one, and the fake
+// GitHub answers loginById for every identity the test registered.
+const LOGIN_IDS = new Map()
+const numericId = (id) => {
+  if (Number.isSafeInteger(id) && id > 0) return id
+  const key = String(id)
+  if (!LOGIN_IDS.has(key)) LOGIN_IDS.set(key, 1000 + LOGIN_IDS.size)
+  return LOGIN_IDS.get(key)
+}
+
 export function deps(over = {}) {
   const logs = []
   const claims = 'claims' in over ? over.claims : memoryClaims()
+  const identity = 'identity' in over ? over.identity : { id: 1, login: 'dev-a' }
+  const wired = identity ? { ...identity, id: numericId(identity.id) } : identity
+  const github = 'github' in over ? over.github : fakeGithub()
+  if (wired && github && !Object.prototype.hasOwnProperty.call(github, 'loginById')) {
+    github.loginById = async (id) => (id === wired.id ? wired.login : null)
+  }
   return {
     env: { ...ALL_ON, ...(over.env || {}) },
     getSession: async () => ('session' in over ? over.session : { user: { id: 'u1' } }),
     loadUser: async () => ('user' in over ? over.user : { _id: 'u1', role: 'developer' }),
-    getIdentity: async () => ('identity' in over ? over.identity : { id: 1, login: 'dev-a' }),
-    github: 'github' in over ? over.github : fakeGithub(),
+    getIdentity: async () => wired,
+    github,
     reports: over.reports,
     idempotency: over.idempotency,
     claims,

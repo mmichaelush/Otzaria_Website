@@ -198,7 +198,7 @@ const PROJECT = { projectId: 'PVT_1', fields: { Status: { id: 'F_S', options: Ob
 function fakeGithub({ state = {}, perms = { otzaria: 'triage' } } = {}) {
   const calls = { execute: [] }
   const issue = { issueId: 'I_5', number: 5, repo: 'otzaria', repoOwner: 'Otzaria', state: 'OPEN', updatedAt: 't', labels: [], assignees: [], projectItemId: null, status: null, area: null, priority: null, ...state }
-  return { calls, loadIssueState: async () => issue, permission: async (repo) => perms[repo] ?? null, repositoryId: async () => 'R', projectMeta: async () => PROJECT, execute: async (steps) => { calls.execute.push(steps); return steps.map((s) => s.description) } }
+  return { calls, loginById: async (id) => (id === 1 ? 'dev-a' : null), loadIssueState: async () => issue, permission: async (repo) => perms[repo] ?? null, repositoryId: async () => 'R', projectMeta: async () => PROJECT, execute: async (steps) => { calls.execute.push(steps); return steps.map((s) => s.description) } }
 }
 const handlerSubmit = (over = {}) => (body) => handleDevhubAction({ request: new Request('https://otzaria.org/api/developers/actions', { method: 'POST', headers: { origin: 'https://otzaria.org', 'sec-fetch-site': 'same-origin' } }), body }, {
   env: { ...ALL_ON, ...(over.env || {}) }, getSession: async () => ({ user: { id: 'u1' } }), loadUser: async () => ({ role: over.role ?? 'developer' }),
