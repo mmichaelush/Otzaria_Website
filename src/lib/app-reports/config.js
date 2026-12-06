@@ -40,5 +40,8 @@ export function getAppReportsConfig(env = process.env) {
     triageWaitMs: positiveMinutes(env.APP_REPORTS_TRIAGE_WAIT_MINUTES, 60) * 60 * 1000,
     // מי משויך ל-issue שהבדיקה פתחה (דורש הרשאת triage לבוט במאגר)
     triageAssignee: (env.APP_REPORTS_TRIAGE_ASSIGNEE || '').trim() || 'palmoni5',
+    // דיווח חדש עם חתימה של issue שהועבר לריפו שאינו של מוצר: 1/true — מצטרף ל-issue הפתוח שם (דורש הרשאת כתיבה של
+    // הטוקן באותו ריפו); כבוי (ברירת מחדל) — נפתח issue חדש באוצריא, כמו שהיה. ראו transferred-signature.js.
+    attachToTransferredIssues: ['1', 'true'].includes((env.APP_REPORTS_ATTACH_TO_TRANSFERRED || '').trim().toLowerCase()),
   };
 }

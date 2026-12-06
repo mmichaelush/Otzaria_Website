@@ -5,7 +5,7 @@ import AppReport from '../../models/AppReport.js';
 import { storedEmailPattern } from '../validation-utils.js';
 import { issueHtmlUrl } from './github.js';
 import { buildOutboundComment } from './inbound.js';
-import { getProduct, issueFilter, originProductOf, productOf } from './products.js';
+import { getProduct, issueFilter, originProductOf } from './products.js';
 import { loadReportFile, loadReportImage, publishReport } from './service.js';
 import { MAX_TRIAGE_RUNS, isSharedTriageIssue, heldRepliesAfterLastQuestion, requestRetriage, runTriageFollowUp, unlinkedFields, validateTriageDecision } from './triage.js';
 import { githubForRepo, writeToIssue } from './issue-location.js';
