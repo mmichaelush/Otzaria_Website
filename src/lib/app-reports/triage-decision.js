@@ -154,16 +154,19 @@ export async function applyTriageDecision(reportId, raw, deps) {
     return { status: 200, body: { ok: true, ...statusOf(published), questionsSent: mail.sent } };
   }
 
+  // הכפילות נקבעה בריפו של המוצר ששלח את הדיווח (חומר הבדיקה מוסר אותו), ו-unlinkedFields מחזיר אליו את product.
+  // לכן גם הקישור והבדיקה אם המדווח כבר קיבל מייל סגירה נעשים לפיו, לא לפי product שעוקב אחרי issue שהועבר.
+  const origin = originProductOf(doc);
   const link = d.linkIssue
     ? {
-      issueNumber: d.linkIssue, issueUrl: issueHtmlUrl(getProduct(productOf(doc)).repo, d.linkIssue), mergedIntoExisting: true,
+      issueNumber: d.linkIssue, issueUrl: issueHtmlUrl(getProduct(origin).repo, d.linkIssue), mergedIntoExisting: true,
       // בדיקת המצב הבאה (null קודם בתור) מעדכנת את מצב הכפילות ושולחת מייל סגירה אם היא סגורה
       issueCheckedAt: null,
     }
     : {};
   // המדווח כבר קיבל מייל סגירה על הכפילות הזו (מדיווח אחר): לא שולחים שוב
   const notified = d.linkIssue && doc.reporterEmail && await AppReport.exists({
-    ...issueFilter(productOf(doc), d.linkIssue), reporterEmail: storedEmailPattern(doc.reporterEmail), notifiedClosedAt: { $ne: null },
+    ...issueFilter(origin, d.linkIssue), reporterEmail: storedEmailPattern(doc.reporterEmail), notifiedClosedAt: { $ne: null },
   });
   const claimed = await AppReport.updateOne(claim, {
     $set: { ...unlinkedFields(doc), ...link, ...(notified ? { notifiedClosedAt: now } : {}), issuePending: false, issueError: null, triage: decided },
