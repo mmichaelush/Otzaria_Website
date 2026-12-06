@@ -55,9 +55,9 @@ test('orgRepoIndex: עמודי המשך עד שעמוד קצר מ-100', async ()
   assert.equal(idx.get('last').private, true)
 })
 
-test('identity: עד מיזוג #324 — אין זהות (null); עם resolver מוזרק — רק login תקין', async () => {
-  assert.equal(GITHUB_IDENTITY_AVAILABLE, false)
-  assert.equal(await getViewerGithubIdentity({ id: 'u1' }), null)
+test('identity: אחרי מיזוג #324 הזהות זמינה; בלי משתמש — null; עם resolver מוזרק — רק login תקין', async () => {
+  assert.equal(GITHUB_IDENTITY_AVAILABLE, true)
+  assert.equal(await getViewerGithubIdentity(null), null)
   assert.equal(await getViewerGithubIdentity(null, { resolve: async () => ({ id: 1, login: 'a' }) }), null)
   assert.deepEqual(await getViewerGithubIdentity({ id: 'u1' }, { resolve: async () => ({ id: 7, login: 'dev-a' }) }), { id: 7, login: 'dev-a' })
   assert.equal(await getViewerGithubIdentity({ id: 'u1' }, { resolve: async () => ({ id: 7, login: null }) }), null)

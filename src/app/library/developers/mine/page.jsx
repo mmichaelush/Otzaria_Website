@@ -1,5 +1,5 @@
 // "שלי": המשימות שמשויכות לצופה, ה-PR שפתח וה-PR שממתינים לסקירה שלו — לפי חשבון ה-GitHub המקושר.
-// תלוי ב-PR #324 (קישור חשבון GitHub): עד שימוזג, identity.js מחזיר null והדף מציג הסבר בלבד, בלי פנייה ל-GitHub.
+// תלוי בקישור חשבון GitHub (#324): למשתמש בלי חשבון מקושר identity.js מחזיר null והדף מציג הסבר בלבד, בלי פנייה ל-GitHub.
 import EmptyState from '@/components/ui/EmptyState'
 import Notice from '@/components/ui/Notice'
 import { GithubLoadError, GithubNotConfigured, VisibilityNote } from '@/components/developers/GithubStates'

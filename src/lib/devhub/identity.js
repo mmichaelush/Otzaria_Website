@@ -1,29 +1,22 @@
 /**
  * הזהות ב-GitHub של הצופה באזור המפתחים — מתאם דק אחד, כדי שהתלות תהיה במקום אחד.
  *
- * מקור האמת יהיה getGithubIdentity(user) מ-src/lib/githubLink.js, שמגיע ב-PR "קישור אופציונלי לחשבון
- * GitHub" (ענף feat/github-account-link, #324). עד שהוא ימוזג אין באתר קישור חשבונות, ולכן כאן
- * מוחזר תמיד null — והאזור מתנהג כמו לצופה בלי חשבון מקושר:
- *   - "המשימות שלי" / "ה-PR שלי" מציגים הסבר שהקישור עוד לא זמין (בלי נתונים);
+ * מקור האמת הוא getGithubIdentity(user) מ-src/lib/githubLink.js (קישור חשבון GitHub, #324).
+ * צופה בלי חשבון מקושר מקבל null, והאזור מתנהג כמו לצופה בלי חשבון:
+ *   - "המשימות שלי" / "ה-PR שלי" מציגים הסבר איך לקשר חשבון (בלי נתונים);
  *   - מאגרים פרטיים לא מוצגים (visibility.js).
- *
- * אחרי מיזוג #324 — להחליף את defaultResolve בזה (ולמחוק את ההערה):
- *   import connectDB from '../db.js'
- *   import User from '../../models/User.js'
- *   import { getGithubIdentity } from '../githubLink.js'
- *   async function defaultResolve(sessionUser) {
- *     if (!sessionUser?.id) return null
- *     await connectDB()
- *     return getGithubIdentity(await User.findById(sessionUser.id).select('githubId githubLogin').lean())
- *   }
- * ולהעביר את GITHUB_IDENTITY_AVAILABLE ל-true.
  */
 import { GITHUB_LOGIN_RE } from './visibility.js'
+import connectDB from '../db.js'
+import User from '../../models/User.js'
+import { getGithubIdentity } from '../githubLink.js'
 
-export const GITHUB_IDENTITY_AVAILABLE = false
+export const GITHUB_IDENTITY_AVAILABLE = true
 
-async function defaultResolve() {
-  return null
+async function defaultResolve(sessionUser) {
+  if (!sessionUser?.id) return null
+  await connectDB()
+  return getGithubIdentity(await User.findById(sessionUser.id).select('githubId githubLogin').lean())
 }
 
 /**

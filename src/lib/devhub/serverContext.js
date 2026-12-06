@@ -1,6 +1,6 @@
 /**
  * ההקשר של דף באזור המפתחים שקורא מ-GitHub (צד שרת בלבד): ה-session, הלקוח המשותף, זהות ה-GitHub של
- * הצופה (identity.js — null עד מיזוג #324) ובודק ההרשאה למאגרים (visibility.js).
+ * הצופה (identity.js — null כשאין חשבון GitHub מקושר) ובודק ההרשאה למאגרים (visibility.js).
  * configured:false — אין GITHUB_DEVHUB_TOKEN; הדף מציג "לא מוגדר" ולא פונה ל-GitHub.
  */
 import { getServerSession } from 'next-auth'

@@ -5,6 +5,8 @@ import { render, screen } from '@testing-library/react'
 
 vi.mock('next-auth', () => ({ getServerSession: async () => ({ user: { id: 'u1', role: 'user' } }) }))
 vi.mock('@/app/api/auth/[...nextauth]/route', () => ({ authOptions: {} }))
+// הזהות מ-#324 נקראת מ-MongoDB; כאן הצופה בלי חשבון GitHub מקושר, בלי חיבור למסד.
+vi.mock('@/lib/devhub/identity', () => ({ GITHUB_IDENTITY_AVAILABLE: true, getViewerGithubIdentity: async () => null }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => '/library/developers/maintainer' }))
 
 import DevelopersMaintainerPage from './page'

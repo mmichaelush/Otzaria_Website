@@ -1,4 +1,4 @@
-// "שלי": בלי טוקן — "לא מוגדר"; בלי חשבון GitHub מקושר (עד מיזוג #324) — הסבר בלבד, בלי בקשה ל-GitHub;
+// "שלי": בלי טוקן — "לא מוגדר"; בלי חשבון GitHub מקושר — הסבר בלבד, בלי בקשה ל-GitHub;
 // עם זהות (מתאם מדומה) — המשימות, ה-PR שלי והממתינים לסקירה שלי.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
@@ -6,9 +6,9 @@ import { render, screen } from '@testing-library/react'
 const state = vi.hoisted(() => ({ identity: null, fail: null, taskFail: null, metaFailed: false }))
 vi.mock('next-auth', () => ({ getServerSession: async () => ({ user: { id: 'u1', role: 'user' } }) }))
 vi.mock('@/app/api/auth/[...nextauth]/route', () => ({ authOptions: {} }))
-vi.mock('@/lib/devhub/identity', async (orig) => ({
-  ...(await orig()),
-  getViewerGithubIdentity: async (user, deps) => (state.identity ? state.identity : (await orig()).getViewerGithubIdentity(user, deps)),
+vi.mock('@/lib/devhub/identity', () => ({
+  GITHUB_IDENTITY_AVAILABLE: true,
+  getViewerGithubIdentity: async () => state.identity,
 }))
 vi.mock('@/lib/devhub/mine', () => ({
   fetchMyTasks: async () => { if (state.fail || state.taskFail) throw state.fail || state.taskFail; return { metaFailed: state.metaFailed, tasks: [{ repo: 'otzaria', number: 5, title: 'משימה שלי', url: 'https://github.com/Otzaria/otzaria/issues/5', labels: [], comments: 0 }], truncated: false } },
@@ -43,11 +43,11 @@ describe('DevelopersMinePage', () => {
     expect(screen.getByRole('heading', { name: 'המשימות וה-PR שלי: לא מוגדר' })).toBeInTheDocument()
   })
 
-  test('עם טוקן, בלי חשבון מקושר (המצב עד #324) — הסבר, בלי בקשה ל-GitHub ובלי שורות', async () => {
+  test('עם טוקן, בלי חשבון מקושר — הסבר לקישור החשבון, בלי בקשה ל-GitHub ובלי שורות', async () => {
     process.env.GITHUB_DEVHUB_TOKEN = 'test-token'
     render(await DevelopersMinePage())
     expect(screen.getByRole('heading', { name: 'אין חשבון GitHub מקושר' })).toBeInTheDocument()
-    expect(screen.getByText(/עדיין אינו זמין/)).toBeInTheDocument()
+    expect(screen.getByText(/קשרו חשבון GitHub באזור האישי/)).toBeInTheDocument()
     expect(screen.queryByRole('listitem')).toBeNull()
     expect(fetchSpy).not.toHaveBeenCalled()
   })
