@@ -176,5 +176,5 @@ describe('HubScreen: טעינה מדורגת יחד עם ניהול ישיר ו�
     release()
     await waitFor(() => expect(titles()).toContain('הגיע ברקע שלי'), { timeout: 5000 })
     expect(within(row()).getByText('דחוף')).toBeInTheDocument()
-  })
+  }, 30000) // תלוי עומס: בהרצה מקבילית של כל הסוויטה ברירת המחדל (5 שניות) נחצית
 })
