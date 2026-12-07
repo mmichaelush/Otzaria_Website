@@ -7,10 +7,12 @@ import connectDB from '@/lib/db'
 import User from '@/models/User'
 import { checkSameOrigin, readJson } from '@/lib/corrections/http'
 import { getDevhubGithubConfig } from '@/lib/devhub/flags'
+import { getDevhubGithub, invalidateDevhubCache } from '@/lib/devhub/github'
 import { getViewerGithubIdentity } from '@/lib/devhub/identity'
 import { actionsWriteToken, isActionsEnabled } from '@/lib/devhubActions/flags'
 import { createActionsGithub } from '@/lib/devhubActions/github'
 import { handleDevhubAction } from '@/lib/devhubActions/handler'
+import { shouldInvalidateAfterAction } from '@/lib/devhubActions/invalidation'
 import { createReportStore } from '@/lib/devhubActions/reportStore'
 import { createMongoIdempotencyStore } from '@/lib/devhubActions/idempotency'
 
@@ -39,11 +41,13 @@ export async function POST(request) {
         await connectDB()
         return User.findById(sessionUser.id).select('role roles').lean()
       },
-      getIdentity: (sessionUser) => getViewerGithubIdentity(sessionUser),
+      getIdentity: (sessionUser) => getViewerGithubIdentity(sessionUser, { github: getDevhubGithub(getDevhubGithubConfig()) }),
       github: readToken ? createActionsGithub({ readToken, writeToken: actionsWriteToken() }) : null,
       reports,
       idempotency,
     })
+    // כתיבה אמיתית שהצליחה: מבטלים את מטמון הקריאה המשותף, כדי שהרשימות לא יציגו את המצב הישן עד פקיעת ה-TTL
+    if (shouldInvalidateAfterAction(result)) invalidateDevhubCache()
     return json(result.body, result.status)
   } catch {
     console.error('[devhub-action] request failed before completion')
