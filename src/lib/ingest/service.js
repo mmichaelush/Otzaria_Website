@@ -1,0 +1,137 @@
+/**
+ * הרכבת שירות הקליטה: מקלט webhook, עיבוד תיבת נכנסים, sweep, reconcile והרצת התור. לא מחובר לשום route ולא פרוס.
+ * הרכבה בפריסה (אחרי אישור owner): route אחד שקורא `service.receiveWebhook({headers, rawBody})` עם הגוף הגולמי (Buffer),
+ * וקרון/תהליך שקורא ל-processInbox, drain ו-reconcile. כל המצב באחסון: אתחול מחדש בטוח.
+ *
+ * מתגי בטיחות: dry-run כברירת מחדל (config.js); OTZ_INGEST_DISABLE=all; דגל kill באחסון (setKill); הקבלה של webhook עם
+ * חתימה לא תקינה נדחית 401 לפני כל גישה לאחסון; משלוח כפול (אותו X-GitHub-Delivery) לא מעובד שוב.
+ */
+import { audit } from './audit.js'
+import { applyEnvelope, reduceWebhook } from './events.js'
+import { drain } from './executor.js'
+import { backoffMs } from './rateLimit.js'
+import { bodyHash, verifySignature } from './signature.js'
+import { createOpSink, evaluateAlerts, reconcileIncremental, reconcileOpenSets, seedReconcileCursors, sweep } from './sync.js'
+import { isEventDisabled } from './config.js'
+
+const hdr = (headers, name) => {
+  if (!headers) return undefined
+  if (typeof headers.get === 'function') return headers.get(name) ?? undefined
+  const k = Object.keys(headers).find((x) => x.toLowerCase() === name)
+  return k ? headers[k] : undefined
+}
+
+export function createIngestService({ store, cfg, projectsCfg, secret, github = null, writer = null, getRegistry = null, clock = Date.now, sleep, rand = Math.random }) {
+  const isKilled = async () => cfg.killAll || Boolean((await store.getState('kill'))?.on)
+  const sinkCtx = () => { const now = clock(); const sink = createOpSink({ store, cfg, now }); return { sink, ctx: { store, cfg, projectsCfg, now, sink, github, canonicalize: Boolean(github) } } }
+
+  return {
+    async setKill(on, reason = null) { await store.putState('kill', { on: Boolean(on), reason, at: clock() }); await audit(store, clock(), { event: 'control', decision: on ? 'kill_on' : 'kill_off', reason }) },
+
+    /** @returns {{status:number, body:object}} */
+    async receiveWebhook({ headers, rawBody }) {
+      const now = clock()
+      const size = typeof rawBody === 'string' ? Buffer.byteLength(rawBody) : rawBody?.length ?? 0
+      if (size > cfg.receiver.maxBodyBytes) return { status: 413, body: { error: 'payload_too_large' } }
+      const sig = verifySignature(secret, rawBody ?? '', hdr(headers, 'x-hub-signature-256'))
+      if (!sig.ok) { return { status: 401, body: { error: sig.reason } } }
+      const event = hdr(headers, 'x-github-event')
+      const deliveryId = hdr(headers, 'x-github-delivery')
+      if (!event || !deliveryId || !/^[0-9a-zA-Z-]{8,64}$/.test(deliveryId)) return { status: 400, body: { error: 'missing_event_or_delivery_id' } }
+      if (await isKilled()) return { status: 202, body: { status: 'disabled' } }
+      let payload
+      try { payload = JSON.parse(typeof rawBody === 'string' ? rawBody : rawBody.toString('utf8')) } catch { return { status: 400, body: { error: 'invalid_json' } } }
+      if (isEventDisabled(cfg, event, payload?.action)) return { status: 202, body: { status: 'event_disabled' } }
+
+      const claim = await store.claimDelivery(deliveryId, bodyHash(rawBody), now, cfg.receiver.deliveryLeaseMs)
+      if (claim.status === 'duplicate') return { status: 200, body: { status: 'duplicate' } }
+      if (claim.status === 'conflict') {
+        await audit(store, now, { event: 'webhook', decision: 'replay_conflict', delivery: deliveryId, ghEvent: event })
+        return { status: 409, body: { error: 'delivery_id_reused_with_different_body' } }
+      }
+      const env = reduceWebhook(event, payload)
+      if (env.invalid) {
+        await store.markDelivery(deliveryId, 'failed', now)
+        await audit(store, now, { event: 'webhook', decision: 'invalid_payload', delivery: deliveryId, ghEvent: event, reason: env.reason })
+        return { status: 400, body: { error: 'invalid_payload' } }
+      }
+      if (env.ignored) {
+        await store.markDelivery(deliveryId, 'processed', now)
+        return { status: 202, body: { status: 'ignored', reason: env.reason } }
+      }
+      await store.inboxPut({ id: deliveryId, event, action: env.action, envelope: env, receivedAt: now })
+      await store.markDelivery(deliveryId, 'received', now)
+      await audit(store, now, { event: 'webhook', decision: 'accepted', delivery: deliveryId, ghEvent: event, action: env.action })
+      return { status: 202, body: { status: 'accepted' } }
+    },
+
+    /** מעבד אירועים מהתיבה. כשל זמני: ניסיון חוזר עם backoff; כשל קבוע או חריגה ממספר הניסיונות: dead letter. */
+    async processInbox({ max = 50 } = {}) {
+      const rep = { processed: 0, retried: 0, dead: 0, ignored: 0 }
+      if (await isKilled()) return { ...rep, stoppedBy: 'kill_switch' }
+      const entries = await store.inboxClaim(clock(), max, cfg.queue.opLeaseMs)
+      for (const e of entries) {
+        const { ctx } = sinkCtx()
+        if (isEventDisabled(cfg, e.event, e.action)) { await store.inboxAck(e.id); await store.markDelivery(e.id, 'processed', ctx.now); rep.ignored += 1; continue }
+        try {
+          const r = await applyEnvelope(e.envelope, ctx)
+          await store.inboxAck(e.id)
+          await store.markDelivery(e.id, 'processed', clock())
+          rep.processed += 1
+          if (r.outcome === 'ignored') rep.ignored += 1
+        } catch (err) {
+          const now = clock()
+          const dead = e.attempts >= cfg.queue.maxAttempts || err.name === 'TypeError'
+          await store.inboxFail(e.id, { now, retryAt: now + backoffMs(e.attempts, rand), error: err.message, dead })
+          await audit(store, now, { event: 'webhook', decision: dead ? 'dead_letter' : 'retry', delivery: e.id, error: err.code ?? err.name })
+          if (dead) rep.dead += 1; else rep.retried += 1
+        }
+      }
+      return rep
+    },
+
+    async sweep(opts = {}) {
+      if (!github) throw new Error('sweep requires a github reader')
+      if (await isKilled()) return { stoppedBy: 'kill_switch' }
+      const { sink, ctx } = sinkCtx()
+      const rep = await sweep({ ...opts, store, github, cfg, projectsCfg, now: ctx.now, sink })
+      await seedReconcileCursors({ store, now: ctx.now })
+      return { ...rep, planned: cfg.dryRun ? sink.planned.length : undefined, enqueued: cfg.dryRun ? undefined : sink.counts }
+    },
+
+    /** mode: incremental (כל 15 דקות) | hourly (השוואת קבוצות) | nightly (סריקה מלאה + השוואה). */
+    async reconcile({ mode = 'incremental' } = {}) {
+      if (!github) throw new Error('reconcile requires a github reader')
+      if (await isKilled()) return { stoppedBy: 'kill_switch' }
+      const { sink, ctx } = sinkCtx()
+      const base = { store, github, cfg, projectsCfg, now: ctx.now, sink }
+      if (mode === 'incremental') return reconcileIncremental(base)
+      if (mode === 'hourly') return reconcileOpenSets(base)
+      if (mode === 'nightly') {
+        const s = await sweep({ ...base, force: true })
+        await seedReconcileCursors({ store, now: ctx.now })
+        return { sweep: s, ...(await reconcileOpenSets({ ...base, skipDiscovery: true })) }
+      }
+      throw new Error(`unknown reconcile mode ${mode}`)
+    },
+
+    async drain(opts = {}) {
+      if (!writer || !getRegistry) return { stoppedBy: 'no_writer', executedSteps: 0 }
+      return drain({ store, cfg, projectsCfg, writer, getRegistry, clock, sleep, rand, ...opts })
+    },
+
+    async health() {
+      const now = clock()
+      const pending = await store.listOps({ status: 'pending' })
+      const oldest = pending.reduce((m, o) => Math.min(m, o.createdAt ?? now), now)
+      return {
+        mode: cfg.dryRun ? 'dry-run' : 'live', killed: await isKilled(),
+        queue: { pending: pending.length, inProgress: await store.countOps('in_progress'), dead: await store.countOps('dead') },
+        inboxDead: (await store.listInbox({ status: 'dead' })).length,
+        breaker: await store.getState('breaker'),
+        quota: github?.rate ?? null,
+        alerts: evaluateAlerts({ report: {}, cfg, quota: github?.rate ?? null, oldestPendingAgeMs: now - oldest }),
+      }
+    },
+  }
+}

@@ -1,0 +1,132 @@
+/**
+ * תצורת שירות הקליטה המרכזי (issues ו-PRs ← שני הלוחות). טהור: קורא רק מהסביבה שהועברה אליו.
+ *
+ * ברירת המחדל בטוחה: בלי משתני סביבה השירות רק מתכנן ורושם (dry-run). כתיבה ל-GitHub אפשרית רק כש-OTZ_INGEST_ENABLED=true
+ * וגם OTZ_INGEST_DRY_RUN=false במפורש. כל ערך אחר = תכנון ולוג בלבד. ערך פגום זורק שגיאה (לא ברירת מחדל שקטה).
+ *
+ * מתגי כיבוי: OTZ_INGEST_DISABLE=all (או *) עוצר הכל; OTZ_INGEST_DISABLE=issues,pull_request.closed עוצר סוגי אירוע;
+ * OTZ_INGEST_REPOS_ALLOW / OTZ_INGEST_REPOS_DENY מגבילים מאגרים (deny גובר). ובנוסף דגל kill בטבלת המצב (ראו service.js)
+ * והשעיית ה-GitHub App עצמה (כיבוי מוחלט בלי קוד).
+ */
+
+export class IngestConfigError extends Error {
+  constructor(code, he, details = {}) {
+    super(`${code}: ${he}`)
+    this.name = 'IngestConfigError'
+    this.code = code
+    this.he = he
+    this.details = details
+  }
+}
+const fail = (code, he, details) => { throw new IngestConfigError(code, he, details) }
+
+/** תקרות קשיחות: הערכים שנמדדו אצל GitHub (80 כתיבות לדקה, 500 לשעה, שנייה בין מוטציות). תצורה לא יכולה לעבור אותן. */
+export const HARD_LIMITS = Object.freeze({ writesPerHour: 500, writesPerMinute: 80, minSpacingMs: 1000 })
+export const DEFAULTS = Object.freeze({
+  writesPerHour: 400,
+  writesPerMinute: 60,
+  spacingMs: 1100,
+  graphqlPointsPerMinute: 600,
+  closedWindowDays: 30,
+  forkActivityDays: 30,
+  archiveClosedAfterDays: 90,
+  breakerFailures: 10,
+  breakerPauseMs: 15 * 60 * 1000,
+  maxWritesPerItemPerDay: 30,
+  maxBodyBytes: 2 * 1024 * 1024,
+  deliveryTtlMs: 7 * 24 * 3600 * 1000,
+  deliveryLeaseMs: 60 * 1000,
+  opLeaseMs: 5 * 60 * 1000,
+  maxAttempts: 6,
+  deletedAfterMissingRuns: 3,
+  deletedAfterMissingMs: 24 * 3600 * 1000,
+  tombstoneDays: 30,
+  alertDiffItems: 5,
+  alertQuotaFraction: 0.2,
+  alertQueueAgeMs: 30 * 60 * 1000,
+  alertVanishedItems: 5,
+})
+
+function intEnv(env, name, def, { min = 1, max = Infinity } = {}) {
+  const raw = env[name]
+  if (raw == null || String(raw).trim() === '') return def
+  const s = String(raw).trim()
+  if (!/^\d{1,9}$/.test(s)) fail('invalid_number', `${name}: חייב להיות מספר שלם חיובי (התקבל "${s}")`, { name })
+  const n = Number(s)
+  if (n < min || n > max) fail('number_out_of_range', `${name}: מחוץ לטווח ${min}-${max} (התקבל ${n})`, { name, n })
+  return n
+}
+function listEnv(env, name) {
+  const raw = env[name]
+  if (raw == null || String(raw).trim() === '') return []
+  return String(raw).split(',').map((s) => s.trim()).filter(Boolean)
+}
+const lower = (a) => a.map((s) => s.toLowerCase())
+
+/**
+ * @param {Record<string,string|undefined>} env
+ * @param {{org?: string}} [opts] org נלקח בדרך כלל מ-projectsConfig.org
+ */
+export function loadIngestConfig(env = process.env, { org = 'Otzaria' } = {}) {
+  const enabled = String(env.OTZ_INGEST_ENABLED ?? '').trim() === 'true'
+  const dryRunExplicitFalse = String(env.OTZ_INGEST_DRY_RUN ?? '').trim() === 'false'
+  const writesAllowed = enabled && dryRunExplicitFalse
+  const disable = lower(listEnv(env, 'OTZ_INGEST_DISABLE'))
+  const writesPerHour = intEnv(env, 'OTZ_INGEST_WRITES_PER_HOUR', DEFAULTS.writesPerHour, { max: HARD_LIMITS.writesPerHour })
+  const writesPerMinute = intEnv(env, 'OTZ_INGEST_WRITES_PER_MINUTE', DEFAULTS.writesPerMinute, { max: HARD_LIMITS.writesPerMinute })
+  const spacingMs = intEnv(env, 'OTZ_INGEST_SPACING_MS', DEFAULTS.spacingMs, { min: HARD_LIMITS.minSpacingMs, max: 600000 })
+  const exclude = env.OTZ_INGEST_EXCLUDE_LABELS
+  const excludeLabels = exclude == null ? ['auto-report'] : listEnv(env, 'OTZ_INGEST_EXCLUDE_LABELS')
+  return Object.freeze({
+    org,
+    enabled,
+    dryRun: !writesAllowed,
+    writesAllowed,
+    killAll: disable.includes('all') || disable.includes('*'),
+    disabledEvents: Object.freeze(new Set(disable)),
+    reposAllow: Object.freeze(new Set(lower(listEnv(env, 'OTZ_INGEST_REPOS_ALLOW')))),
+    reposDeny: Object.freeze(new Set(lower(listEnv(env, 'OTZ_INGEST_REPOS_DENY')))),
+    forksAllow: Object.freeze(new Set(lower(listEnv(env, 'OTZ_INGEST_FORKS_ALLOW')))),
+    excludeLabels: Object.freeze(lower(excludeLabels)),
+    areaByRepo: Object.freeze({}),
+    limits: Object.freeze({
+      writesPerHour,
+      writesPerMinute,
+      spacingMs,
+      graphqlPointsPerMinute: intEnv(env, 'OTZ_INGEST_GRAPHQL_POINTS_PER_MINUTE', DEFAULTS.graphqlPointsPerMinute, { max: 1900 }),
+      maxWritesPerItemPerDay: intEnv(env, 'OTZ_INGEST_MAX_WRITES_PER_ITEM', DEFAULTS.maxWritesPerItemPerDay),
+    }),
+    policy: Object.freeze({
+      closedWindowDays: intEnv(env, 'OTZ_INGEST_CLOSED_WINDOW_DAYS', DEFAULTS.closedWindowDays, { max: 3650 }),
+      forkActivityDays: intEnv(env, 'OTZ_INGEST_FORK_ACTIVITY_DAYS', DEFAULTS.forkActivityDays, { max: 3650 }),
+      archiveClosedAfterDays: DEFAULTS.archiveClosedAfterDays, // מדיניות מתועדת; השירות אינו מארכב (ראו README)
+      tombstoneDays: DEFAULTS.tombstoneDays,
+    }),
+    breaker: Object.freeze({ failures: DEFAULTS.breakerFailures, pauseMs: DEFAULTS.breakerPauseMs }),
+    receiver: Object.freeze({
+      maxBodyBytes: intEnv(env, 'OTZ_INGEST_MAX_BODY_BYTES', DEFAULTS.maxBodyBytes, { max: 25 * 1024 * 1024 }),
+      deliveryTtlMs: DEFAULTS.deliveryTtlMs,
+      deliveryLeaseMs: DEFAULTS.deliveryLeaseMs,
+    }),
+    queue: Object.freeze({ opLeaseMs: DEFAULTS.opLeaseMs, maxAttempts: DEFAULTS.maxAttempts }),
+    registry: Object.freeze({ deletedAfterMissingRuns: DEFAULTS.deletedAfterMissingRuns, deletedAfterMissingMs: DEFAULTS.deletedAfterMissingMs }),
+    alerts: Object.freeze({
+      diffItems: DEFAULTS.alertDiffItems,
+      quotaFraction: DEFAULTS.alertQuotaFraction,
+      queueAgeMs: DEFAULTS.alertQueueAgeMs,
+      vanishedItems: DEFAULTS.alertVanishedItems,
+    }),
+  })
+}
+
+/** עותק של התצורה עם אזור לפי מאגר (מפה name ← שם אפשרות בשדה "תחום"). */
+export function withAreaMap(cfg, areaByRepo) {
+  return Object.freeze({ ...cfg, areaByRepo: Object.freeze({ ...areaByRepo }) })
+}
+
+/** האם סוג אירוע (`issues` או `issues.closed`) כבוי. */
+export function isEventDisabled(cfg, event, action) {
+  if (cfg.killAll) return true
+  const e = String(event).toLowerCase()
+  return cfg.disabledEvents.has(e) || (action != null && cfg.disabledEvents.has(`${e}.${String(action).toLowerCase()}`))
+}
