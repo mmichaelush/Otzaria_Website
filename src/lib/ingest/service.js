@@ -11,7 +11,8 @@ import { applyEnvelope, reduceWebhook } from './events.js'
 import { drain } from './executor.js'
 import { backoffMs } from './rateLimit.js'
 import { bodyHash, verifySignature } from './signature.js'
-import { createOpSink, evaluateAlerts, reconcileIncremental, reconcileOpenSets, seedReconcileCursors, sweep } from './sync.js'
+import { buildCoverageReport } from './coverage.js'
+import { createOpSink, evaluateAlerts, listScanFailures, reconcileIncremental, reconcileOpenSets, seedReconcileCursors, sweep } from './sync.js'
 import { isEventDisabled } from './config.js'
 
 const hdr = (headers, name) => {
@@ -22,6 +23,8 @@ const hdr = (headers, name) => {
 }
 
 export function createIngestService({ store, cfg, projectsCfg, secret, github = null, writer = null, getRegistry = null, clock = Date.now, sleep, rand = Math.random }) {
+  /** מונים לניטור (קירוב: קריאה-שינוי-כתיבה לא אטומית בין תהליכים; הערכים לתצוגה והתראות, לא לחיוב). */
+  const count = async (name, n = 1) => { const m = (await store.getState('metrics')) ?? {}; m[name] = (m[name] ?? 0) + n; m.updatedAt = clock(); await store.putState('metrics', m) }
   const isKilled = async () => cfg.killAll || Boolean((await store.getState('kill'))?.on)
   const sinkCtx = () => { const now = clock(); const sink = createOpSink({ store, cfg, now }); return { sink, ctx: { store, cfg, projectsCfg, now, sink, github, canonicalize: Boolean(github) } } }
 
@@ -32,9 +35,9 @@ export function createIngestService({ store, cfg, projectsCfg, secret, github = 
     async receiveWebhook({ headers, rawBody }) {
       const now = clock()
       const size = typeof rawBody === 'string' ? Buffer.byteLength(rawBody) : rawBody?.length ?? 0
-      if (size > cfg.receiver.maxBodyBytes) return { status: 413, body: { error: 'payload_too_large' } }
+      if (size > cfg.receiver.maxBodyBytes) { await count('rejected_too_large'); return { status: 413, body: { error: 'payload_too_large' } } }
       const sig = verifySignature(secret, rawBody ?? '', hdr(headers, 'x-hub-signature-256'))
-      if (!sig.ok) { return { status: 401, body: { error: sig.reason } } }
+      if (!sig.ok) { await count('rejected_signature'); return { status: 401, body: { error: sig.reason } } }
       const event = hdr(headers, 'x-github-event')
       const deliveryId = hdr(headers, 'x-github-delivery')
       if (!event || !deliveryId || !/^[0-9a-zA-Z-]{8,64}$/.test(deliveryId)) return { status: 400, body: { error: 'missing_event_or_delivery_id' } }
@@ -44,8 +47,9 @@ export function createIngestService({ store, cfg, projectsCfg, secret, github = 
       if (isEventDisabled(cfg, event, payload?.action)) return { status: 202, body: { status: 'event_disabled' } }
 
       const claim = await store.claimDelivery(deliveryId, bodyHash(rawBody), now, cfg.receiver.deliveryLeaseMs)
-      if (claim.status === 'duplicate') return { status: 200, body: { status: 'duplicate' } }
+      if (claim.status === 'duplicate') { await count('duplicates'); return { status: 200, body: { status: 'duplicate' } } }
       if (claim.status === 'conflict') {
+        await count('rejected_replay_conflict')
         await audit(store, now, { event: 'webhook', decision: 'replay_conflict', delivery: deliveryId, ghEvent: event })
         return { status: 409, body: { error: 'delivery_id_reused_with_different_body' } }
       }
@@ -61,6 +65,7 @@ export function createIngestService({ store, cfg, projectsCfg, secret, github = 
       }
       await store.inboxPut({ id: deliveryId, event, action: env.action, envelope: env, receivedAt: now })
       await store.markDelivery(deliveryId, 'received', now)
+      await count('received')
       await audit(store, now, { event: 'webhook', decision: 'accepted', delivery: deliveryId, ghEvent: event, action: env.action })
       return { status: 202, body: { status: 'accepted' } }
     },
@@ -77,14 +82,14 @@ export function createIngestService({ store, cfg, projectsCfg, secret, github = 
           const r = await applyEnvelope(e.envelope, ctx)
           await store.inboxAck(e.id)
           await store.markDelivery(e.id, 'processed', clock())
-          rep.processed += 1
+          rep.processed += 1; await count('processed')
           if (r.outcome === 'ignored') rep.ignored += 1
         } catch (err) {
           const now = clock()
           const dead = e.attempts >= cfg.queue.maxAttempts || err.name === 'TypeError'
           await store.inboxFail(e.id, { now, retryAt: now + backoffMs(e.attempts, rand), error: err.message, dead })
           await audit(store, now, { event: 'webhook', decision: dead ? 'dead_letter' : 'retry', delivery: e.id, error: err.code ?? err.name })
-          if (dead) rep.dead += 1; else rep.retried += 1
+          if (dead) { rep.dead += 1; await count('dead_webhooks') } else { rep.retried += 1; await count('webhook_retries') }
         }
       }
       return rep
@@ -115,6 +120,9 @@ export function createIngestService({ store, cfg, projectsCfg, secret, github = 
       throw new Error(`unknown reconcile mode ${mode}`)
     },
 
+    /** דוח כיסוי לפי מאגר וסוג פריט (קריאה מהאחסון בלבד). */
+    async coverage() { return buildCoverageReport({ store, cfg, projectsCfg, now: clock() }) },
+
     async drain(opts = {}) {
       if (!writer || !getRegistry) return { stoppedBy: 'no_writer', executedSteps: 0 }
       return drain({ store, cfg, projectsCfg, writer, getRegistry, clock, sleep, rand, ...opts })
@@ -128,9 +136,11 @@ export function createIngestService({ store, cfg, projectsCfg, secret, github = 
         mode: cfg.dryRun ? 'dry-run' : 'live', killed: await isKilled(),
         queue: { pending: pending.length, inProgress: await store.countOps('in_progress'), dead: await store.countOps('dead') },
         inboxDead: (await store.listInbox({ status: 'dead' })).length,
+        scanFailures: await listScanFailures(store),
+        metrics: (await store.getState('metrics')) ?? {},
         breaker: await store.getState('breaker'),
         quota: github?.rate ?? null,
-        alerts: evaluateAlerts({ report: {}, cfg, quota: github?.rate ?? null, oldestPendingAgeMs: now - oldest }),
+        alerts: evaluateAlerts({ report: {}, cfg, quota: github?.rate ?? null, oldestPendingAgeMs: now - oldest, scanFailures: await listScanFailures(store), deadOps: await store.countOps('dead'), deadInbox: (await store.listInbox({ status: 'dead' })).length }),
       }
     },
   }

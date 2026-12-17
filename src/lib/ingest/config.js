@@ -9,6 +9,8 @@
  * והשעיית ה-GitHub App עצמה (כיבוי מוחלט בלי קוד).
  */
 
+import { parseRepoPolicy, RepoPolicyError } from './repoPolicy.js'
+
 export class IngestConfigError extends Error {
   constructor(code, he, details = {}) {
     super(`${code}: ${he}`)
@@ -28,7 +30,10 @@ export const DEFAULTS = Object.freeze({
   spacingMs: 1100,
   graphqlPointsPerMinute: 600,
   closedWindowDays: 30,
-  forkActivityDays: 30,
+  closedBackfillDays: 0, // קליטה ראשונית: פתוחים בלבד (TASK-phase7 §3). >0 = גם סגורים בחלון הזה
+  scanRetryBaseMs: 15 * 60 * 1000,
+  scanRetryMaxMs: 6 * 3600 * 1000,
+  scanFailureAlertAttempts: 3,
   archiveClosedAfterDays: 90,
   breakerFailures: 10,
   breakerPauseMs: 15 * 60 * 1000,
@@ -55,6 +60,12 @@ function intEnv(env, name, def, { min = 1, max = Infinity } = {}) {
   const n = Number(s)
   if (n < min || n > max) fail('number_out_of_range', `${name}: מחוץ לטווח ${min}-${max} (התקבל ${n})`, { name, n })
   return n
+}
+function loadPolicy(env) {
+  try { return parseRepoPolicy(env.OTZ_INGEST_REPO_POLICY) } catch (e) {
+    if (e instanceof RepoPolicyError) fail('invalid_repo_policy', `OTZ_INGEST_REPO_POLICY: ${e.he}`, e.details)
+    throw e
+  }
 }
 function listEnv(env, name) {
   const raw = env[name]
@@ -86,7 +97,7 @@ export function loadIngestConfig(env = process.env, { org = 'Otzaria' } = {}) {
     disabledEvents: Object.freeze(new Set(disable)),
     reposAllow: Object.freeze(new Set(lower(listEnv(env, 'OTZ_INGEST_REPOS_ALLOW')))),
     reposDeny: Object.freeze(new Set(lower(listEnv(env, 'OTZ_INGEST_REPOS_DENY')))),
-    forksAllow: Object.freeze(new Set(lower(listEnv(env, 'OTZ_INGEST_FORKS_ALLOW')))),
+    repoPolicy: loadPolicy(env),
     excludeLabels: Object.freeze(lower(excludeLabels)),
     areaByRepo: Object.freeze({}),
     limits: Object.freeze({
@@ -98,10 +109,11 @@ export function loadIngestConfig(env = process.env, { org = 'Otzaria' } = {}) {
     }),
     policy: Object.freeze({
       closedWindowDays: intEnv(env, 'OTZ_INGEST_CLOSED_WINDOW_DAYS', DEFAULTS.closedWindowDays, { max: 3650 }),
-      forkActivityDays: intEnv(env, 'OTZ_INGEST_FORK_ACTIVITY_DAYS', DEFAULTS.forkActivityDays, { max: 3650 }),
+      closedBackfillDays: intEnv(env, 'OTZ_INGEST_CLOSED_BACKFILL_DAYS', DEFAULTS.closedBackfillDays, { min: 0, max: 3650 }),
       archiveClosedAfterDays: DEFAULTS.archiveClosedAfterDays, // מדיניות מתועדת; השירות אינו מארכב (ראו README)
       tombstoneDays: DEFAULTS.tombstoneDays,
     }),
+    scanRetry: Object.freeze({ baseMs: DEFAULTS.scanRetryBaseMs, maxMs: DEFAULTS.scanRetryMaxMs, alertAttempts: DEFAULTS.scanFailureAlertAttempts }),
     breaker: Object.freeze({ failures: DEFAULTS.breakerFailures, pauseMs: DEFAULTS.breakerPauseMs }),
     receiver: Object.freeze({
       maxBodyBytes: intEnv(env, 'OTZ_INGEST_MAX_BODY_BYTES', DEFAULTS.maxBodyBytes, { max: 25 * 1024 * 1024 }),

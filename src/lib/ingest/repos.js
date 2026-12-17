@@ -2,12 +2,14 @@
  * רישום מאגרים לפי repo node id (לא לפי שם) ומדיניות הכללה. טהור: אין רשת ואין אחסון.
  *
  * רשומה: { nodeId, id, name, fullName, previousNames[], private, fork, archived, state, reason, firstSeenAt, lastSeenAt,
- *          missingRuns, missingSince, forkActive, needsSweep }
+ *          missingRuns, missingSince, needsSweep }
  * state: active | archived | inaccessible | deleted. "שינוי שם" הוא אירוע (change.type='renamed') ו-previousNames, לא מצב:
  * ה-id לא משתנה ולכן פריטי הלוח לא מושפעים.
  *
  * כלל בטיחות: מאגר מסומן כחסר רק מתוך רשימה שלמה (complete=true). רשימה חלקית (עימוד שנכשל) לא מחליטה על כלום.
  */
+
+import { ruleFor } from './repoPolicy.js'
 
 export const REPO_STATES = Object.freeze(['active', 'archived', 'inaccessible', 'deleted'])
 
@@ -16,15 +18,15 @@ function fromNormalized(r, now) {
     nodeId: r.nodeId, id: r.id, name: r.name, fullName: r.fullName, previousNames: [],
     private: r.private, fork: r.fork, archived: r.archived,
     state: r.archived ? 'archived' : 'active', reason: null,
-    firstSeenAt: now, lastSeenAt: now, missingRuns: 0, missingSince: null, forkActive: false, needsSweep: true,
-    openIssuesCount: r.openIssuesCount ?? null,
+    firstSeenAt: now, lastSeenAt: now, missingRuns: 0, missingSince: null, needsSweep: true,
+    pushedAt: r.pushedAt ?? null, openIssuesCount: r.openIssuesCount ?? null,
   }
 }
 
 /** מעדכן רשומה קיימת מנתוני מאגר טריים; מחזיר [רשומה חדשה, שינויים]. */
 function refreshRecord(prev, r, now) {
   const changes = []
-  const next = { ...prev, lastSeenAt: now, missingRuns: 0, missingSince: null, openIssuesCount: r.openIssuesCount ?? prev.openIssuesCount ?? null, id: r.id ?? prev.id }
+  const next = { ...prev, lastSeenAt: now, missingRuns: 0, missingSince: null, pushedAt: r.pushedAt ?? prev.pushedAt ?? null, openIssuesCount: r.openIssuesCount ?? prev.openIssuesCount ?? null, id: r.id ?? prev.id }
   if (prev.fullName !== r.fullName) {
     changes.push({ type: 'renamed', nodeId: prev.nodeId, from: prev.fullName, to: r.fullName })
     next.previousNames = [...new Set([...(prev.previousNames ?? []), prev.fullName])]
@@ -136,8 +138,8 @@ export function applyRepositoryEvent(rec, action, repo, { now, org, changes: ch 
  * מדיניות הכללה של מאגר לפריטים חדשים. מחזיר {include, reason}.
  * - deleted / inaccessible: לא. archived: לא לפריטים חדשים (קיימים נשארים ומדווחים).
  * - deny גובר; אם allow לא ריק, רק מה שבו.
- * - fork: לא נחסם גורפית; נכלל כשברשימה מפורשת (OTZ_INGEST_FORKS_ALLOW) או כש-rec.forkActive (פריט פתוח של אדם/סוכן
- *   ב-30 הימים האחרונים, נקבע בסריקה).
+ * - החרגה מתועדת במדיניות המאגרים (repoPolicy.js): include=false, reason='excluded_by_policy', policyReason=הנימוק.
+ * - fork אינו סיבה להחרגה (TASK-phase7 §15): מאגר fork נכלל כמו כל מאגר.
  */
 export function repoDecision(rec, cfg) {
   if (!rec) return { include: false, reason: 'repo_unknown' }
@@ -145,9 +147,10 @@ export function repoDecision(rec, cfg) {
   if (rec.state === 'inaccessible') return { include: false, reason: 'repo_inaccessible' }
   const names = [rec.name, rec.fullName].filter(Boolean).map((s) => s.toLowerCase())
   if (names.some((n) => cfg.reposDeny.has(n))) return { include: false, reason: 'repo_denied' }
+  const rule = ruleFor(cfg.repoPolicy, rec)
+  if (rule?.mode === 'exclude') return { include: false, reason: 'excluded_by_policy', policyReason: rule.reason }
   if (cfg.reposAllow.size && !names.some((n) => cfg.reposAllow.has(n))) return { include: false, reason: 'repo_not_in_allowlist' }
   if (rec.state === 'archived' || rec.archived) return { include: false, reason: 'repo_archived' }
-  if (rec.fork && !names.some((n) => cfg.forksAllow.has(n)) && !rec.forkActive) return { include: false, reason: 'fork_not_in_scope' }
   return { include: true, reason: 'ok' }
 }
 

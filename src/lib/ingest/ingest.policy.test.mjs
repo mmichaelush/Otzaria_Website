@@ -9,7 +9,7 @@ import { audit, redact } from './audit.js'
 import { createMemoryStore } from './store.memory.js'
 import { repo, issue, pull, user, iso, NOW, splitCfg, singleCfg, dryCfg, liveCfg } from './testFixtures.js'
 
-const rec = (name, over = {}) => ({ ...normalizeRepo(repo(name)), previousNames: [], state: 'active', archived: false, forkActive: false, ...over })
+const rec = (name, over = {}) => ({ ...normalizeRepo(repo(name)), previousNames: [], state: 'active', archived: false, ...over })
 
 test('config: dry-run is the default; writes need ENABLED=true AND DRY_RUN=false', () => {
   assert.equal(loadIngestConfig({}).dryRun, true)
@@ -117,7 +117,7 @@ test('registry events: renamed / archived / deleted / transferred out', () => {
   assert.equal(x.record.state, 'inaccessible')
 })
 
-test('repoDecision: archived, deleted, inaccessible, deny, allow, forks', () => {
+test('repoDecision: archived, deleted, inaccessible, deny, allow, fork included', () => {
   const cfg = dryCfg()
   assert.equal(repoDecision(rec('a'), cfg).include, true)
   assert.equal(repoDecision(rec('a', { state: 'archived', archived: true }), cfg).reason, 'repo_archived')
@@ -126,9 +126,7 @@ test('repoDecision: archived, deleted, inaccessible, deny, allow, forks', () => 
   assert.equal(repoDecision(rec('a'), dryCfg({ OTZ_INGEST_REPOS_DENY: 'A' })).reason, 'repo_denied')
   assert.equal(repoDecision(rec('a'), dryCfg({ OTZ_INGEST_REPOS_ALLOW: 'b' })).reason, 'repo_not_in_allowlist')
   const fork = rec('flutter', { fork: true })
-  assert.equal(repoDecision(fork, cfg).reason, 'fork_not_in_scope', 'forks are not blanket-included')
-  assert.equal(repoDecision({ ...fork, forkActive: true }, cfg).include, true, 'active fork')
-  assert.equal(repoDecision(fork, dryCfg({ OTZ_INGEST_FORKS_ALLOW: 'flutter' })).include, true, 'explicitly listed fork')
+  assert.equal(repoDecision(fork, cfg).include, true, 'forks are covered like any repo (TASK-phase7 §15); see repoPolicy.test.mjs')
 })
 
 const ctx = (over = {}) => ({ repoRec: rec('otzaria'), projectsCfg: splitCfg(), cfg: dryCfg(), now: NOW, tracked: null, ...over })

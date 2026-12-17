@@ -57,76 +57,131 @@ export async function discoverRepos({ store, github, cfg, now }) {
   for (const k of ['issues', 'pullRequests']) for (const i of await store.listItems(k)) trackedByRepo[i.repoNodeId] = (trackedByRepo[i.repoNodeId] ?? 0) + 1
   const alerts = repoChangeAlerts(changes, trackedByRepo, cfg)
   for (const c of changes) await audit(store, now, { event: 'repo', decision: c.type, ...c })
-  return { records, changes, alerts, complete: listing.complete, error: listing.error ?? null }
+  const newRepos = changes.filter((c) => c.type === 'new').map((c) => c.fullName)
+  return { records, changes, alerts, newRepos, complete: listing.complete, error: listing.error ?? null }
 }
 
-const isActiveFork = (items, cfg, now) => items.some((i) => i.source !== 'automation' && Date.parse(i.updatedAt) >= now - cfg.policy.forkActivityDays * DAY)
+// ---------- כשלי סריקה: נשמרים באחסון ונבדקים מחדש עם backoff (לא תלויים בזיכרון תהליך) ----------
+const failKey = (nodeId) => `scanfail:${nodeId}`
+
+/** רשומת כשל סריקה פעילה של מאגר, או null. */
+export async function getScanFailure(store, nodeId) {
+  const f = await store.getCursor(failKey(nodeId))
+  return f && !f.cleared ? f : null
+}
+async function recordScanFailure(store, cfg, repo, error, now) {
+  const prev = await getScanFailure(store, repo.nodeId)
+  const attempts = (prev?.attempts ?? 0) + 1
+  const delay = Math.min(cfg.scanRetry.maxMs, cfg.scanRetry.baseMs * 2 ** (attempts - 1))
+  const rec = { attempts, firstFailedAt: prev?.firstFailedAt ?? now, lastFailedAt: now, nextRetryAt: now + delay, error: String(error).slice(0, 200), repo: repo.fullName }
+  await store.putCursor(failKey(repo.nodeId), rec, now)
+  await audit(store, now, { event: 'scan', decision: 'repo_scan_failed', repo: repo.fullName, attempts, error: rec.error, nextRetryAt: rec.nextRetryAt })
+  return rec
+}
+async function clearScanFailure(store, repo, now) {
+  if (await getScanFailure(store, repo.nodeId)) {
+    await store.putCursor(failKey(repo.nodeId), { cleared: true, clearedAt: now }, now)
+    await audit(store, now, { event: 'scan', decision: 'repo_scan_recovered', repo: repo.fullName })
+  }
+}
+/** מאגרים שהסריקה שלהם נכשלה ועדיין לא התאוששו (לניטור ולדוח כיסוי). */
+export async function listScanFailures(store) {
+  const out = []
+  for (const r of await store.listRepos()) { const f = await getScanFailure(store, r.nodeId); if (f) out.push({ nodeId: r.nodeId, ...f }) }
+  return out
+}
+
+const sweepPhases = (cfg) => PHASES.filter((p) => cfg.policy.closedBackfillDays > 0 || PHASE_ARGS[p].state === 'open')
 
 /**
- * קליטה ראשונית של כל המאגרים הכלולים. מחדש מהסמן אלא אם force.
- * @param {object} d { store, github, cfg, projectsCfg, now, sink, maxItems?, maxRequests?, force?, skipDiscovery? }
+ * סורק מאגר אחד מהסמן שלו. מחזיר {status:'done'|'stopped'|'failed', ...}. לא זורק על כשל מאגר (נרשם כשל נמשך עם backoff);
+ * מחזיר stopped כשהמכסה/התקרה עוצרות את כל הסריקה.
+ */
+async function sweepRepo({ repo, store, github, cfg, projectsCfg, now, sink, rep, startRequests, maxItems, maxRequests, force }) {
+  const bump = (o, k) => { o[k] = (o[k] ?? 0) + 1 }
+  const cursorKey = `sweep:${repo.nodeId}`
+  const phases = sweepPhases(cfg)
+  let cur = await store.getCursor(cursorKey)
+  const decision = repoDecision(repo, cfg)
+  if (!decision.include) { bump(rep.reposSkipped, decision.reason); return { status: 'skipped' } }
+  if (cur?.done && !force && !repo.needsSweep) { bump(rep.reposSkipped, 'already_swept'); return { status: 'skipped' } }
+  // בלי גיבוי סגורים: מאגר שאין בו פריטים פתוחים אין מה לסרוק (open_issues_count כולל PRs). מסמנים כנסרק כדי שה-reconcile יעקוב.
+  if (cfg.policy.closedBackfillDays === 0 && repo.openIssuesCount === 0) {
+    await store.putCursor(cursorKey, { done: true, completedAt: now, skipped: 'no_open_items' }, now)
+    await store.putRepo({ ...repo, needsSweep: false })
+    bump(rep.reposSkipped, 'no_open_items'); rep.reposCovered += 1
+    return { status: 'done' }
+  }
+  if (!cur || cur.done || force || !phases.includes(cur.phase)) cur = { runId: now, phase: phases[0], page: 1, done: false }
+  const stopWith = async (why, phase, page) => { await store.putCursor(cursorKey, { ...cur, phase, page, stats }, now); rep.partial = true; rep.stoppedBy = why; rep.resumeFrom = repo.fullName; return { status: 'stopped' } }
+  const ctx = { store, cfg, projectsCfg, now, sink }
+  const stats = cur.stats ?? { items: 0, byDecision: {}, skipped: {} }
+  try {
+    for (let pi = phases.indexOf(cur.phase); pi < phases.length; pi++) {
+      const phase = phases[pi]
+      let page = pi === phases.indexOf(cur.phase) ? cur.page : 1
+      let signals = null
+      for (;;) {
+        if (github.requests - startRequests >= maxRequests) return stopWith('max_requests', phase, page)
+        if (github.lowQuota?.()) return stopWith('quota_low', phase, page)
+        if (rep.items >= maxItems) return stopWith('max_items', phase, page)
+        const args = PHASE_ARGS[phase]
+        const closed = args.state === 'closed'
+        const cutoff = now - cfg.policy.closedBackfillDays * DAY
+        const res = await github.listItems(repo, { ...args, page, since: closed ? new Date(cutoff).toISOString() : null, stopBefore: closed ? cutoff : null })
+        if (res.gone) break
+        if (phase === 'prs_open' && res.items.length && signals == null) signals = await loadSignals(github, repo, rep)
+        for (const item of res.items) {
+          rep.items += 1; stats.items += 1
+          const plan = await ingestItem(item, ctx, { repoRec: repo, source: `sweep:${phase}`, enrichment: signals?.get(item.nodeId) ?? {} })
+          bump(rep.byDecision, plan.action); bump(stats.byDecision, plan.action)
+          if (plan.action === 'skip') { bump(rep.skipped, plan.reason); bump(stats.skipped, plan.reason) }
+        }
+        await store.putCursor(cursorKey, { ...cur, phase, page: page + 1, stats }, now)
+        if (!res.hasNext) break
+        page += 1
+      }
+    }
+    await store.putCursor(cursorKey, { runId: cur.runId, done: true, completedAt: now, stats }, now)
+    await store.putRepo({ ...(await store.getRepo(repo.nodeId)), needsSweep: false })
+    await clearScanFailure(store, repo, now)
+    rep.reposSwept += 1; rep.reposCovered += 1
+    return { status: 'done' }
+  } catch (e) {
+    if (e.code === 'RATE_LIMITED') { rep.failedRepos.push({ repo: repo.fullName, error: e.code }); rep.partial = true; rep.stoppedBy = 'rate_limited'; rep.resumeFrom = repo.fullName; return { status: 'stopped' } }
+    const f = await recordScanFailure(store, cfg, repo, e.code ?? e.message, now)
+    rep.failedRepos.push({ repo: repo.fullName, error: e.code ?? e.message, attempts: f.attempts, nextRetryAt: f.nextRetryAt })
+    return { status: 'failed' }
+  }
+}
+
+/** שדות PR (GraphQL). כשל לא-מכסה לא עוצר: הפריטים נקלטים בלי העשרה ומסומנים לרענון (signalsAt=null). */
+async function loadSignals(github, repo, rep) {
+  if (!github.hasSignals) { rep.enrichment = 'unavailable'; return new Map() }
+  try { const m = await github.listPrSignals(repo); rep.enrichment = 'ok'; return m } catch (e) {
+    if (e.code === 'RATE_LIMITED') throw e
+    rep.enrichmentFailedRepos = [...(rep.enrichmentFailedRepos ?? []), repo.fullName]
+    return new Map()
+  }
+}
+
+/**
+ * קליטה ראשונית של כל המאגרים הכלולים, בקבוצות מבוקרות (maxItems / maxRequests) עם סמן לכל מאגר. מחדש מהסמן אלא אם force.
+ * מאגר שנכשל נרשם עם backoff (scanfail:) ונבדק שוב בריצה הבאה כשמגיע זמנו. fork הוא מאגר רגיל (אין החרגה בגלל fork).
+ * @param {object} d { store, github, cfg, projectsCfg, now, sink, maxItems?, maxRequests?, force?, skipDiscovery?, ignoreBackoff?, only? }
  */
 export async function sweep(d) {
-  const { store, github, cfg, projectsCfg, now, sink, maxItems = Infinity, maxRequests = Infinity, force = false } = d
-  const rep = { repos: 0, reposSwept: 0, reposSkipped: {}, items: 0, byDecision: {}, skipped: {}, failedRepos: [], partial: false, stoppedBy: null, resumeFrom: null, discovery: null }
-  const bump = (o, k) => { o[k] = (o[k] ?? 0) + 1 }
+  const { store, github, cfg, projectsCfg, now, sink, maxItems = Infinity, maxRequests = Infinity, force = false, ignoreBackoff = false, only = null } = d
+  const rep = { repos: 0, reposSwept: 0, reposCovered: 0, reposSkipped: {}, items: 0, byDecision: {}, skipped: {}, failedRepos: [], partial: false, stoppedBy: null, resumeFrom: null, discovery: null, enrichment: null }
   const startRequests = github.requests
   if (!d.skipDiscovery) rep.discovery = await discoverRepos({ store, github, cfg, now })
-  const repos = (await store.listRepos()).sort((a, b) => a.fullName.localeCompare(b.fullName))
+  const repos = (await store.listRepos()).filter((r) => !only || only.includes(r.nodeId)).sort((a, b) => a.fullName.localeCompare(b.fullName))
   rep.repos = repos.length
-  const ctx = { store, cfg, projectsCfg, now, sink }
-  const stop = (why, repo) => { rep.partial = true; rep.stoppedBy = why; rep.resumeFrom = repo.fullName }
-
   for (const repo of repos) {
-    let cur = await store.getCursor(`sweep:${repo.nodeId}`)
-    if (cur?.done && !force && !repo.needsSweep) { bump(rep.reposSkipped, 'already_swept'); continue }
-    let decision = repoDecision(repo, cfg)
-    // fork שלא ברשימה מפורשת: נכלל רק אם יש בו פריט פתוח של אדם/סוכן בחלון הפעילות.
-    if (!decision.include && decision.reason === 'fork_not_in_scope') {
-      if (repo.openIssuesCount === 0) { bump(rep.reposSkipped, 'fork_inactive'); await store.putCursor(`sweep:${repo.nodeId}`, { done: true, skipped: 'fork_inactive' }, now); continue }
-      try {
-        const probe = []
-        for (const kind of ['issue', 'pr']) probe.push(...(await github.listItems(repo, { kind, state: 'open', page: 1 })).items)
-        if (!isActiveFork(probe, cfg, now)) { bump(rep.reposSkipped, 'fork_inactive'); await store.putCursor(`sweep:${repo.nodeId}`, { done: true, skipped: 'fork_inactive' }, now); await store.putRepo({ ...repo, forkActive: false, needsSweep: false }); continue }
-        repo.forkActive = true
-        await store.putRepo({ ...repo, forkActive: true })
-        decision = repoDecision(repo, cfg)
-      } catch (e) { rep.failedRepos.push({ repo: repo.fullName, error: e.code ?? e.message }); continue }
-    }
-    if (!decision.include) { bump(rep.reposSkipped, decision.reason); continue }
-
-    if (!cur || cur.done || force) cur = { runId: now, phase: PHASES[0], page: 1, done: false }
-    try {
-      for (let pi = PHASES.indexOf(cur.phase); pi < PHASES.length; pi++) {
-        const phase = PHASES[pi]
-        let page = pi === PHASES.indexOf(cur.phase) ? cur.page : 1
-        for (;;) {
-          if (github.requests - startRequests >= maxRequests) { await store.putCursor(`sweep:${repo.nodeId}`, { ...cur, phase, page }, now); stop('max_requests', repo); return rep }
-          if (github.lowQuota?.()) { await store.putCursor(`sweep:${repo.nodeId}`, { ...cur, phase, page }, now); stop('quota_low', repo); return rep }
-          if (rep.items >= maxItems) { await store.putCursor(`sweep:${repo.nodeId}`, { ...cur, phase, page }, now); stop('max_items', repo); return rep }
-          const args = PHASE_ARGS[phase]
-          const closed = args.state === 'closed'
-          const cutoff = now - cfg.policy.closedWindowDays * DAY
-          const res = await github.listItems(repo, { ...args, page, since: closed ? new Date(cutoff).toISOString() : null, stopBefore: closed ? cutoff : null })
-          if (res.gone) break
-          for (const item of res.items) {
-            rep.items += 1
-            const plan = await ingestItem(item, ctx, { repoRec: repo, source: `sweep:${phase}` })
-            bump(rep.byDecision, plan.action)
-            if (plan.action === 'skip') bump(rep.skipped, plan.reason)
-          }
-          await store.putCursor(`sweep:${repo.nodeId}`, { ...cur, phase, page: page + 1 }, now)
-          if (!res.hasNext) break
-          page += 1
-        }
-      }
-      await store.putCursor(`sweep:${repo.nodeId}`, { runId: cur.runId, done: true, completedAt: now }, now)
-      await store.putRepo({ ...(await store.getRepo(repo.nodeId)), needsSweep: false })
-      rep.reposSwept += 1
-    } catch (e) {
-      rep.failedRepos.push({ repo: repo.fullName, error: e.code ?? e.message })
-      if (e.code === 'RATE_LIMITED') { stop('rate_limited', repo); return rep }
-    }
+    const fail = await getScanFailure(store, repo.nodeId)
+    if (fail && !ignoreBackoff && !force && fail.nextRetryAt > now) { rep.reposSkipped.retry_backoff = (rep.reposSkipped.retry_backoff ?? 0) + 1; continue }
+    const r = await sweepRepo({ repo, store, github, cfg, projectsCfg, now, sink, rep, startRequests, maxItems, maxRequests, force })
+    if (r.status === 'stopped') return rep
   }
   return rep
 }
@@ -137,23 +192,42 @@ export async function sweep(d) {
  */
 export async function reconcileIncremental(d) {
   const { store, github, cfg, projectsCfg, now, sink } = d
-  const rep = { repos: 0, items: 0, byDecision: {}, failedRepos: [], partial: false, stoppedBy: null }
+  const rep = { repos: 0, items: 0, byDecision: {}, failedRepos: [], retriedScans: 0, partial: false, stoppedBy: null }
   const ctx = { store, cfg, projectsCfg, now, sink }
   if (!d.skipDiscovery) await discoverRepos({ store, github, cfg, now })
   for (const repo of (await store.listRepos()).sort((a, b) => a.fullName.localeCompare(b.fullName))) {
     if (!repoDecision(repo, cfg).include) continue
     const key = `recon:${repo.nodeId}`
-    const since = await store.getCursor(key)
-    if (!since) continue // עוד לא נסרק: ה-sweep אחראי
+    let since = await store.getCursor(key)
+    if (!since) {
+      const done = await store.getCursor(`sweep:${repo.nodeId}`)
+      if (done?.done && done.skipped !== 'excluded') { since = { at: done.completedAt ?? now }; await store.putCursor(key, since, now) } // נסרק, רק חסר סמן (למשל הרצת sweep בלי seed)
+    }
+    if (!since) {
+      // מאגר שעוד לא נסרק (כשל בסריקה הראשונית, או מאגר חדש שהתגלה): מנסים שוב כשמגיע זמן ה-backoff, ולא משאירים אותו בחוץ לנצח.
+      const fail = await getScanFailure(store, repo.nodeId)
+      if (fail && fail.nextRetryAt > now) continue
+      const srep = { reposSwept: 0, reposCovered: 0, reposSkipped: {}, items: 0, byDecision: {}, skipped: {}, failedRepos: [], partial: false, stoppedBy: null, resumeFrom: null }
+      const r = await sweepRepo({ repo, store, github, cfg, projectsCfg, now, sink, rep: srep, startRequests: github.requests, maxItems: Infinity, maxRequests: Infinity, force: false })
+      if (r.status !== 'skipped') rep.retriedScans += 1
+      rep.items += srep.items
+      rep.failedRepos.push(...srep.failedRepos)
+      if (r.status === 'stopped') { rep.partial = true; rep.stoppedBy = srep.stoppedBy; return rep }
+      if (r.status !== 'done') continue
+      await store.putCursor(key, { at: now }, now)
+      continue
+    }
     rep.repos += 1
     try {
+      let signals = null
       for (const kind of ['issue', 'pr']) {
         for (let page = 1; ; page++) {
           if (github.lowQuota?.()) { rep.partial = true; rep.stoppedBy = 'quota_low'; return rep }
           const res = await github.listItems(repo, { kind, state: 'all', page, since: new Date(since.at).toISOString(), stopBefore: since.at })
           for (const item of res.items) {
             rep.items += 1
-            const plan = await ingestItem(item, ctx, { repoRec: repo, source: 'reconcile:incremental' })
+            if (item.kind === 'pr' && item.state === 'open' && signals == null) signals = await loadSignals(github, repo, {})
+            const plan = await ingestItem(item, ctx, { repoRec: repo, source: 'reconcile:incremental', enrichment: signals?.get(item.nodeId) ?? {} })
             rep.byDecision[plan.action] = (rep.byDecision[plan.action] ?? 0) + 1
           }
           if (!res.hasNext || res.gone) break
@@ -172,7 +246,7 @@ export async function reconcileIncremental(d) {
 export async function seedReconcileCursors({ store, now }) {
   for (const repo of await store.listRepos()) {
     const c = await store.getCursor(`sweep:${repo.nodeId}`)
-    if (c?.done && !c.skipped && !(await store.getCursor(`recon:${repo.nodeId}`))) await store.putCursor(`recon:${repo.nodeId}`, { at: c.completedAt ?? now }, now)
+    if (c?.done && c.skipped !== 'excluded' && !(await store.getCursor(`recon:${repo.nodeId}`))) await store.putCursor(`recon:${repo.nodeId}`, { at: c.completedAt ?? now }, now)
   }
 }
 
@@ -183,7 +257,7 @@ export async function seedReconcileCursors({ store, now }) {
  */
 export async function reconcileOpenSets(d) {
   const { store, github, cfg, projectsCfg, now, sink } = d
-  const rep = { missing: 0, stale: 0, added: 0, skipped: 0, deferred: 0, failedRepos: [], alerts: [], partial: false }
+  const rep = { missing: 0, stale: 0, added: 0, skipped: 0, enriched: 0, deferred: 0, failedRepos: [], alerts: [], partial: false }
   const ctx = { store, cfg, projectsCfg, now, sink }
   if (!d.skipDiscovery) await discoverRepos({ store, github, cfg, now })
   const pendingKeys = new Set([...(await store.listOps({ status: 'pending' })), ...(await store.listOps({ status: 'in_progress' }))].map((o) => o.supersedeKey))
@@ -200,13 +274,21 @@ export async function reconcileOpenSets(d) {
           if (!res.hasNext || res.gone) break
         }
       }
+      let signals = new Map()
+      if ([...live.values()].some((i) => i.kind === 'pr')) {
+        try { signals = await loadSignals(github, repo, rep) } catch (e) { if (e.code === 'RATE_LIMITED') throw e }
+      }
       for (const item of live.values()) {
         const projectKey = projectForKind(projectsCfg, item.kind).key
         const rec = tracked.find((t) => t.nodeId === item.nodeId && t.projectKey === projectKey)
         const onBoard = rec && (rec.phase === 'added' || (rec.phase === 'queued' && pendingKeys.has(`add_item:${projectKey}:${item.nodeId}`)))
-        if (onBoard) { rep.skipped += 1; continue }
+        if (onBoard) {
+          // כבר בלוח: מרעננים רק את שדות ה-PR (CI, סקירה, התנגשויות, ממתין) כשיש אותות טריים; ingestItem אידמפוטנטי.
+          if (item.kind === 'pr' && signals.has(item.nodeId)) { await ingestItem(item, ctx, { repoRec: repo, source: 'reconcile:enrich', enrichment: signals.get(item.nodeId) }); rep.enriched += 1 }
+          rep.skipped += 1; continue
+        }
         if (rec && (rec.phase === 'removed_by_human' || rec.phase === 'deleted' || rec.transferredTo)) { rep.skipped += 1; continue }
-        const plan = await ingestItem(item, ctx, { repoRec: repo, source: 'reconcile:open_sets' })
+        const plan = await ingestItem(item, ctx, { repoRec: repo, source: 'reconcile:open_sets', enrichment: signals.get(item.nodeId) ?? {} })
         if (plan.action === 'add' || plan.action === 'update') { rep.missing += 1; rep.added += plan.ops.length } else rep.skipped += 1
       }
       for (const rec of tracked.filter((t) => t.repoNodeId === repo.nodeId && t.state === 'open' && !live.has(t.nodeId) && ['added', 'queued', 'planned'].includes(t.phase) && !t.transferredTo)) {
@@ -221,13 +303,16 @@ export async function reconcileOpenSets(d) {
     }
   }
   rep.deferred = (await store.countOps('pending')) + (await store.countOps('in_progress'))
-  rep.alerts = evaluateAlerts({ report: rep, cfg })
+  rep.alerts = evaluateAlerts({ report: rep, cfg, scanFailures: await listScanFailures(store), deadOps: await store.countOps('dead') })
   return rep
 }
 
 /** התראות לפי §15.10: diff גדול, מכסה נמוכה, תור ישן. טהור. */
-export function evaluateAlerts({ report = {}, cfg, quota = null, oldestPendingAgeMs = 0 }) {
+export function evaluateAlerts({ report = {}, cfg, quota = null, oldestPendingAgeMs = 0, scanFailures = [], deadOps = 0, deadInbox = 0 }) {
   const alerts = []
+  for (const f of scanFailures) if (f.attempts >= cfg.scanRetry.alertAttempts) alerts.push({ code: 'repo_scan_failing', repo: f.repo, attempts: f.attempts, he: `סריקת המאגר ${f.repo} נכשלת ${f.attempts} פעמים ברצף (${f.error})` })
+  if (deadOps > 0) alerts.push({ code: 'dead_ops', he: `${deadOps} פעולות כתיבה בתור המתים`, count: deadOps })
+  if (deadInbox > 0) alerts.push({ code: 'dead_webhooks', he: `${deadInbox} אירועי webhook בתור המתים`, count: deadInbox })
   const diff = (report.missing ?? 0) + (report.stale ?? 0)
   if (diff > cfg.alerts.diffItems) alerts.push({ code: 'reconcile_diff', he: `reconcile מצא ${diff} פריטים חסרים או לא מעודכנים`, diff })
   if (quota && quota.limit && quota.remaining < quota.limit * cfg.alerts.quotaFraction) alerts.push({ code: 'quota_low', he: `נשארו ${quota.remaining} מתוך ${quota.limit} קריאות`, remaining: quota.remaining })

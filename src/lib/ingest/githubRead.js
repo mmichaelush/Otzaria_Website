@@ -8,6 +8,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { normalizeItem, normalizeRepo, isPullRequestIssue } from './items.js'
+import { PR_SIGNALS_ONE_QUERY, PR_SIGNALS_QUERY, assertQueryOnly, derivePrSignals } from './prSignals.js'
 
 export class GithubReadError extends Error {
   constructor(code, message, extra = {}) { super(message); this.name = 'GithubReadError'; this.code = code; Object.assign(this, extra) }
@@ -47,6 +48,37 @@ export function createGhTransport({ env = process.env, exec = execFileSync, onRe
   }
 }
 
+/**
+ * transport של GraphQL לקריאה בלבד על gh CLI: `gh api graphql -i -f query=... -f var=...`. GitHub מקבל שאילתות GraphQL רק ב-POST
+ * (זה פרוטוקול, לא כתיבה), לכן השומר האמיתי הוא assertQueryOnly: כל מסמך שאינו שאילתה בודדת נדחה לפני השליחה.
+ * הטוקן והמשתנים אינם נרשמים. מספר הבקשות נספר בנפרד מ-GET (counts.GRAPHQL_QUERY).
+ */
+export function createGhGraphqlTransport({ env = process.env, exec = execFileSync, onRequest } = {}) {
+  return {
+    async query(doc, variables = {}) {
+      assertQueryOnly(doc)
+      const args = ['api', 'graphql', '-i', '-f', `query=${doc}`]
+      for (const [k, v] of Object.entries(variables)) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new TypeError(`graphql: bad variable name ${k}`)
+        if (v == null) continue
+        args.push(typeof v === 'number' ? '-F' : '-f', `${k}=${v}`)
+      }
+      onRequest?.({ method: 'GRAPHQL_QUERY' })
+      let out
+      try { out = exec('gh', args, { env: { ...env, GODEBUG: 'x509negativeserial=1' }, maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }).toString() }
+      catch (e) { out = String(e.stdout ?? ''); if (!out) throw new GithubReadError('transport', String(e.stderr || e.message).slice(0, 300)) }
+      return parseHttpResponse(out)
+    },
+  }
+}
+
+/** עוטף transport של GraphQL: רק query, עם שומר שאילתה בלבד ומונה. */
+export function assertReadOnlyGraphql(inner) {
+  if (typeof inner?.query !== 'function') throw new TypeError('graphql transport must expose query(doc, variables)')
+  const counts = { GRAPHQL_QUERY: 0 }
+  return { query: async (doc, vars) => { assertQueryOnly(doc); counts.GRAPHQL_QUERY += 1; return inner.query(doc, vars) }, counts }
+}
+
 /** עוטף transport: רק get; כל שיטה אחרת לא קיימת. מונה בקשות לפי מתודה (הוכחה שהרצה הייתה GET בלבד). */
 export function assertReadOnlyTransport(inner) {
   if (typeof inner?.get !== 'function') throw new TypeError('transport must expose get(path)')
@@ -58,13 +90,29 @@ const nextLink = (headers) => /<[^>]*[?&]page=(\d+)[^>]*>;\s*rel="next"/.exec(he
 
 const repoRawFromRec = (r) => ({ node_id: r.nodeId, id: r.id, name: r.name, full_name: r.fullName, owner: { login: r.fullName.split('/')[0] }, private: r.private, fork: r.fork, archived: r.archived })
 
-export function createGithubReader(transport, { quotaFraction = 0.2 } = {}) {
+const TRANSIENT = new Set(['transport', 'SERVER_ERROR'])
+
+/**
+ * @param {{get:Function}} transport
+ * @param {{quotaFraction?:number, gql?:{query:Function}|null, retries?:number, sleep?:(ms:number)=>Promise<void>, org?:string}} [opts]
+ *   retries: ניסיונות חוזרים לכשל זמני (transport / 5xx) בתוך בקשה אחת. gql: transport של שאילתות לשדות ה-PR (אופציונלי).
+ */
+export function createGithubReader(transport, { quotaFraction = 0.2, gql = null, retries = 2, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), org = 'Otzaria' } = {}) {
   const rate = { limit: null, remaining: null, reset: null }
   let requests = 0
+  let gqlRemaining = null // מכסת GraphQL נפרדת ממכסת ה-REST (core)
   const track = (h) => {
     if (h['x-ratelimit-limit']) { rate.limit = Number(h['x-ratelimit-limit']); rate.remaining = Number(h['x-ratelimit-remaining']); rate.reset = Number(h['x-ratelimit-reset']) }
   }
   async function get(path) {
+    for (let attempt = 0; ; attempt++) {
+      try { return await getOnce(path) } catch (e) {
+        if (!TRANSIENT.has(e.code) || attempt >= retries) throw e
+        await sleep(500 * 2 ** attempt)
+      }
+    }
+  }
+  async function getOnce(path) {
     requests += 1
     const r = await transport.get(path)
     track(r.headers)
@@ -76,10 +124,29 @@ export function createGithubReader(transport, { quotaFraction = 0.2 } = {}) {
     if (r.status >= 500) throw new GithubReadError('SERVER_ERROR', `${r.status} ${path}`, { status: r.status })
     return r
   }
-  const lowQuota = () => rate.limit != null && rate.remaining < rate.limit * quotaFraction
+  async function runQuery(doc, vars) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        requests += 1
+        const r = await gql.query(doc, vars)
+        if (r.status === 403 || r.status === 429) throw new GithubReadError('RATE_LIMITED', 'GitHub graphql rate limit', { status: r.status, retryAfterSec: Number(r.headers?.['retry-after'] ?? 0) || null })
+        if (r.status >= 500) throw new GithubReadError('SERVER_ERROR', `graphql ${r.status}`, { status: r.status })
+        const errs = r.body?.errors ?? []
+        if (errs.some((e) => /rate limit/i.test(e.message ?? '') || e.type === 'RATE_LIMITED')) throw new GithubReadError('RATE_LIMITED', 'GitHub graphql rate limit')
+        if (r.status !== 200 || !r.body?.data) throw new GithubReadError('BAD_RESPONSE', `graphql status ${r.status}`, { status: r.status })
+        if (r.body.data.rateLimit) gqlRemaining = r.body.data.rateLimit.remaining
+        // NOT_FOUND על מאגר שאין גישה אליו: data.repository=null, לא כשל
+        return r.body.data
+      } catch (e) {
+        if (!TRANSIENT.has(e.code) || attempt >= retries) throw e
+        await sleep(500 * 2 ** attempt)
+      }
+    }
+  }
+  const lowQuota = () => (rate.limit != null && rate.remaining < rate.limit * quotaFraction) || (gqlRemaining != null && gqlRemaining < 5000 * quotaFraction)
 
   return {
-    get rate() { return { ...rate } },
+    get rate() { return { ...rate, graphqlRemaining: gqlRemaining } },
     get requests() { return requests },
     lowQuota,
 
@@ -137,6 +204,38 @@ export function createGithubReader(transport, { quotaFraction = 0.2 } = {}) {
       if (r.status !== 200 || !r.body) throw new GithubReadError('BAD_RESPONSE', `status ${r.status}`, { status: r.status })
       if (kind === 'issue' && isPullRequestIssue(r.body)) return null
       return normalizeItem(kind, r.body, kind === 'pr' ? r.body.base?.repo : repoRawFromRec(repoRec))
+    },
+
+    /** האם יש transport של שאילתות לשדות ה-PR (CI, סקירה, התנגשויות). */
+    get hasSignals() { return Boolean(gql) },
+
+    /**
+     * שדות ה-PR (CI, סקירה, מבקשי סקירה, mergeable, איסויים מקושרים) לכל ה-PRs הפתוחים של מאגר, בעימוד של 50.
+     * @returns {Promise<Map<string, object>>} nodeId ← derivePrSignals. מאגר ללא גישה: מפה ריקה.
+     */
+    async listPrSignals(repoRec, { maxPages = 60 } = {}) {
+      if (!gql) throw new GithubReadError('NO_GRAPHQL', 'no graphql transport configured')
+      const [owner, name] = repoRec.fullName.split('/')
+      const out = new Map()
+      let after = null
+      for (let i = 0; i < maxPages; i++) {
+        const data = await runQuery(PR_SIGNALS_QUERY, { owner, name, after })
+        const conn = data.repository?.pullRequests
+        if (!conn) return out
+        for (const n of conn.nodes ?? []) if (n?.id) out.set(n.id, derivePrSignals(n, { org }))
+        if (!conn.pageInfo?.hasNextPage) return out
+        after = conn.pageInfo.endCursor
+      }
+      throw new GithubReadError('MAX_PAGES', 'pr signals: too many pages')
+    },
+
+    /** שדות PR בודד (לאירוע webhook). null אם נעלם. */
+    async getPrSignals(repoRec, number) {
+      if (!gql) throw new GithubReadError('NO_GRAPHQL', 'no graphql transport configured')
+      const [owner, name] = repoRec.fullName.split('/')
+      const data = await runQuery(PR_SIGNALS_ONE_QUERY, { owner, name, number: Number(number) })
+      const n = data.repository?.pullRequest
+      return n?.id ? { nodeId: n.id, signals: derivePrSignals(n, { org }) } : null
     },
 
     /** פריטי Project קיימים (REST, קריאה בלבד): מחזיר nodeIds של התוכן. */

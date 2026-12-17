@@ -234,7 +234,7 @@ test('ignored / unsupported events and kill switches', async () => {
   assert.equal((await send(svc, 'issues', issuesEvent(r, 'labeled', issue(r, 1)))).body.reason, 'unsupported_action')
   assert.equal((await send(svc, 'star', { action: 'created' })).body.reason, 'unsupported_event')
   assert.equal((await send(svc, 'issues', issuesEvent(r, 'opened', { ...issue(r, 1), node_id: 'PR_kwDObad' }))).status, 400, 'wrong id kind is an invalid payload')
-  assert.equal(reduceWebhook('pull_request', { action: 'synchronize' }).reason, 'unsupported_action')
+  assert.equal(reduceWebhook('pull_request', { action: 'assigned' }).reason, 'unsupported_action')
   const off = setup({ cfg: dryCfg({ OTZ_INGEST_DISABLE: 'issues.closed' }) })
   assert.equal((await send(off.svc, 'issues', issuesEvent(r, 'closed', issue(r, 1)))).body.status, 'event_disabled')
   const killed = setup({ cfg: dryCfg({ OTZ_INGEST_DISABLE: 'all' }) })

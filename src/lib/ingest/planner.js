@@ -12,6 +12,7 @@
  */
 import crypto from 'node:crypto'
 import { projectForKind } from '../projects/projectConfig.js'
+import { automatedPolicyFor } from './repoPolicy.js'
 import { repoDecision } from './repos.js'
 import { SOURCE_OPTION_NAMES } from './source.js'
 
@@ -24,6 +25,7 @@ export const STATUS = Object.freeze({
 })
 const DAY = 24 * 3600 * 1000
 
+const dateOf = (ms) => new Date(ms).toISOString().slice(0, 10)
 const hash = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex').slice(0, 24)
 
 /** הסטטוס ההתחלתי/הנגזר של פריט, או null כשאין לכתוב (issue סגור: ההחלטה ב-project-sync, כי סגירה אינה "הושלם"). */
@@ -41,6 +43,7 @@ export function intakeDecision(item, repoRec, { cfg, now, tombstone = null }) {
   if (tombstone) return { add: false, reason: 'removed_by_human' }
   const lab = item.labels.map((l) => l.toLowerCase()).find((l) => cfg.excludeLabels.includes(l))
   if (lab) return { add: false, reason: `excluded_label:${lab}` }
+  if (item.source === 'automation' && !automatedPolicyFor(cfg.repoPolicy, repoRec).ingest) return { add: false, reason: 'automation_excluded_by_policy' }
   if (item.state === 'closed') {
     if (item.source === 'automation') return { add: false, reason: 'closed_automation' }
     const closedAt = item.closedAt ? Date.parse(item.closedAt) : Date.parse(item.updatedAt)
@@ -58,10 +61,16 @@ export function desiredFields(item, repoRec, cfg, enrichment = {}) {
   if (area) f.area = { optionName: area }
   if (item.kind === 'pr') {
     if (item.author?.login) f.author = { text: item.author.login }
-    for (const k of ['ci', 'review', 'conflicts']) if (enrichment[k]) f[k] = { optionName: enrichment[k] }
+    for (const k of ['ci', 'review', 'conflicts', 'waiting']) if (enrichment[k]) f[k] = { optionName: enrichment[k] }
     if (enrichment.linkedIssues) f.linkedIssues = { text: enrichment.linkedIssues }
   }
   return f
+}
+
+/** תקציר האותות שנשמר ברשומה (לדוח כיסוי ולבחירת מה לרענן): בלי כותרות או טקסט. */
+function signalsRecord(e, now, tracked = null) {
+  if (!e || e.ci === undefined) return tracked ? {} : { signals: null, signalsAt: null, signalsStale: false }
+  return { signals: { mergeReady: Boolean(e.mergeReady), mergeBlockers: e.mergeBlockers ?? [], reviewRequests: e.reviewRequests ?? [], mergeState: e.mergeState ?? null, mergeabilityPending: Boolean(e.mergeabilityPending), hasBranchProtection: Boolean(e.hasBranchProtection) }, signalsAt: now, signalsStale: false }
 }
 
 export function makeOp({ type, project, item, fields, reason }) {
@@ -101,12 +110,15 @@ export function planItem({ item, tracked, repoRec, projectsCfg, cfg, now, tombst
     const d = intakeDecision(item, repoRec, { cfg, now, tombstone })
     if (!d.add) return { action: 'skip', reason: d.reason, ops: [], record: null }
     const fields = { ...desiredFields(item, repoRec, cfg, enrichment) }
+    if (fields.waiting) fields.waitingSince = { date: dateOf(Date.parse(item.updatedAt) || now) } // קירוב: מועד הפעילות האחרונה
     if (copyFields) for (const k of ['status', 'area', 'waiting']) if (copyFields[k]) fields[k] = copyFields[k]
     const record = {
       projectKey: project.key, nodeId: item.nodeId, kind: item.kind, repoNodeId: item.repoNodeId, number: item.number, key: item.key,
       state: item.state, merged: item.merged, draft: item.draft, source: item.source, phase: phaseNew, projectItemId: null,
       fields, statusBy: 'ingest', lastEventAt: Date.parse(item.updatedAt) || now, firstSeenAt: tracked?.firstSeenAt ?? now,
       transferredFrom: tracked?.transferredFrom ?? copyFields?.__from ?? null, transferredTo: tracked?.transferredTo ?? null,
+      hidden: item.source === 'automation' && automatedPolicyFor(cfg.repoPolicy, repoRec).hideInViews,
+      ...signalsRecord(enrichment, now),
     }
     return { action: 'add', reason: d.reason, ops: [makeOp({ type: 'add_item', project, item, fields, reason: copyFields ? 'transfer_copy' : 'new_item' })], record }
   }
@@ -126,10 +138,11 @@ export function planItem({ item, tracked, repoRec, projectsCfg, cfg, now, tombst
   const stateChanged = tracked.state !== item.state || tracked.merged !== item.merged
   if (want.status && !humanStatus && (reopened || draftChanged || stateChanged || !have.status) && !sameField(want.status, have.status)) delta.status = want.status
   if (want.source && !sameField(want.source, have.source)) delta.source = want.source
-  for (const k of ['ci', 'review', 'conflicts', 'linkedIssues', 'author', 'area']) if (want[k] && !sameField(want[k], have[k]) && (k !== 'area' || !have.area)) delta[k] = want[k]
+  for (const k of ['ci', 'review', 'conflicts', 'waiting', 'linkedIssues', 'author', 'area']) if (want[k] && !sameField(want[k], have[k]) && (k !== 'area' || !have.area)) delta[k] = want[k]
 
+  if (delta.waiting) delta.waitingSince = { date: dateOf(now) }
   const record = {
-    ...tracked, state: item.state, merged: item.merged, draft: item.draft, source: item.source, lastEventAt: Math.max(tracked.lastEventAt ?? 0, ts),
+    ...tracked, ...signalsRecord(enrichment, now, tracked), hidden: item.source === 'automation' && automatedPolicyFor(cfg.repoPolicy, repoRec).hideInViews, state: item.state, merged: item.merged, draft: item.draft, source: item.source, lastEventAt: Math.max(tracked.lastEventAt ?? 0, ts),
     fields: { ...have, ...delta },
   }
   if (!Object.keys(delta).length) return { action: 'noop', reason: 'unchanged', ops: [], record }

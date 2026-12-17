@@ -64,7 +64,7 @@ const mkWorld = () => {
 }
 const mkSvc = (world, { cfg = dryCfg(), store = createMemoryStore(), now = NOW } = {}) => {
   const transport = fakeTransport(world)
-  const github = createGithubReader(assertReadOnlyTransport(transport))
+  const github = createGithubReader(assertReadOnlyTransport(transport), { sleep: async () => {} })
   return { store, github, transport, cfg, now, projectsCfg: splitCfg() }
 }
 const runSweep = async (d, extra = {}) => {
@@ -110,27 +110,26 @@ test('reader: parseHttpResponse, pagination, partial listing flagged incomplete,
   assert.equal(low.lowQuota(), true)
 })
 
-test('sweep: all accessible repos, routing, forks only when active, archived skipped, external-fork/bot/agent PRs ingested with source, no titles stored', async () => {
+test('sweep (open items only by default): all accessible repos, forks included like any repo, archived skipped, external-fork/bot/agent PRs ingested with source, no titles stored', async () => {
   const d = mkSvc(mkWorld())
   const { rep, sink } = await runSweep(d)
   assert.equal(rep.repos, 5)
-  assert.deepEqual(rep.reposSkipped, { fork_inactive: 1, repo_archived: 1 })
+  assert.deepEqual(rep.reposSkipped, { repo_archived: 1 })
   assert.equal(rep.partial, false)
   const planned = sink.planned
   const byProject = (p) => planned.filter((o) => o.project === p).length
-  // otzaria: 5 open issues + closed issue(9, human, 2d) = 6 issues; auto-report excluded; PRs 6,7,8 open; PR 11 closed 60d ago skipped
-  // forkactive: 1 PR + 1 issue; secret: 1 issue + 1 PR
-  assert.equal(byProject('issues'), 6 + 1 + 1)
-  assert.equal(byProject('pullRequests'), 3 + 1 + 1)
+  // otzaria: 5 open issues (closed issue 9 is not backfilled: initial ingest = open items only); auto-report excluded; PRs 6,7,8 open
+  // flutter_x (fork): 1 PR; forkactive (fork): 1 PR + 1 issue; secret: 1 issue + 1 PR
+  assert.equal(byProject('issues'), 5 + 1 + 1)
+  assert.equal(byProject('pullRequests'), 3 + 1 + 1 + 1)
   assert.deepEqual(rep.skipped, { 'excluded_label:auto-report': 1 })
-  assert.ok(!planned.some((o) => o.content.key === 'otzaria#11'), 'PR closed 60 days ago is outside the window and never planned')
+  assert.ok(!planned.some((o) => o.content.key === 'otzaria#11' || o.content.key === 'otzaria#9'), 'closed items are not backfilled by default')
   const prOps = planned.filter((o) => o.content.repoNodeId === d.github && false)
   void prOps
   const src = Object.fromEntries(planned.filter((o) => o.content.key.startsWith('otzaria#')).map((o) => [o.content.key, o.fields.source.optionName]))
   assert.equal(src['otzaria#6'], 'אדם'); assert.equal(src['otzaria#7'], 'אוטומציה'); assert.equal(src['otzaria#8'], 'סוכן')
   assert.ok(!JSON.stringify(await d.store.listItems('issues')).includes('title'))
-  const a = (await d.store.listRepos()).find((r) => r.name === 'forkactive')
-  assert.equal(a.forkActive, true)
+  assert.ok(planned.some((o) => o.content.key === 'flutter_x#1'), 'an idle fork is covered too')
   assert.equal(d.github.requests, d.transport.log.length)
   assert.ok(d.transport.log.every((p) => !p.includes('POST')))
 })
@@ -159,10 +158,11 @@ test('sweep: one failing repo does not stop the others (partial failure), and it
   const world = { ...mkWorld(), fail: (p) => (p.startsWith('/repos/Otzaria/secret/') ? { status: 502, headers: {}, body: null } : null) }
   const d = mkSvc(world)
   const { rep } = await runSweep(d)
-  assert.deepEqual(rep.failedRepos, [{ repo: 'Otzaria/secret', error: 'SERVER_ERROR' }])
+  assert.equal(rep.failedRepos.length, 1)
+  assert.deepEqual({ repo: rep.failedRepos[0].repo, error: rep.failedRepos[0].error, attempts: rep.failedRepos[0].attempts }, { repo: 'Otzaria/secret', error: 'SERVER_ERROR', attempts: 1 })
   assert.ok(rep.reposSwept >= 2)
   assert.equal((await d.store.getCursor(`sweep:${world.repos[4].node_id}`))?.done ?? false, false)
-  const ok = mkSvc({ ...world, fail: null }, { store: d.store })
+  const ok = mkSvc({ ...world, fail: null }, { store: d.store, now: NOW + 3600 * 1000 })
   const again = await runSweep(ok)
   assert.equal(again.rep.failedRepos.length, 0)
   assert.equal((await d.store.getCursor(`sweep:${world.repos[4].node_id}`)).done, true)

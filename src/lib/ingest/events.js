@@ -5,7 +5,10 @@
  * אירועים נתמכים: issues (opened, reopened, transferred, closed, deleted), pull_request (opened, reopened, closed,
  * ready_for_review, converted_to_draft), repository (created, renamed, archived, unarchived, deleted, transferred,
  * privatized, publicized), installation_repositories (added, removed), projects_v2_item (deleted = מצבה: אדם הסיר פריט מהלוח).
- * שאר הפעולות (synchronize, edited, review_requested...) מטופלות על ידי reconcile ולא כאן.
+ * אירועי רענון (pull_request: synchronize/review_requested/review_request_removed/edited, pull_request_review, check_suite,
+ * workflow_run) לא משנים זהות או מצב: הם מרעננים את שדות ה-PR (CI, סקירה, התנגשויות, ממתין). אם אין reader, הרשומה מסומנת
+ * signalsStale והרענון השעתי (reconcileOpenSets) משלים. check_suite/workflow_run של PR מ-fork מגיעים בלי מערך pull_requests
+ * (מגבלת GitHub): הם מטופלים ברענון השעתי.
  *
  * זהות לפי node id של התוכן והמאגר. אירוע ישן (updated_at קטן ממה שנרשם) לא מחזיר אחורה. מסירה כפולה או לא-בסדר לא
  * יוצרת כפילות: הרשומה לפי nodeId, וה-op לפי opKey.
@@ -19,12 +22,16 @@ import { applyRepositoryEvent } from './repos.js'
 
 export const SUPPORTED_EVENTS = Object.freeze({
   issues: ['opened', 'reopened', 'transferred', 'closed', 'deleted'],
-  pull_request: ['opened', 'reopened', 'closed', 'ready_for_review', 'converted_to_draft'],
+  pull_request: ['opened', 'reopened', 'closed', 'ready_for_review', 'converted_to_draft', 'synchronize', 'review_requested', 'review_request_removed', 'edited'],
+  pull_request_review: ['submitted', 'dismissed', 'edited'],
+  check_suite: ['completed'],
+  workflow_run: ['completed'],
   repository: ['created', 'renamed', 'archived', 'unarchived', 'deleted', 'transferred', 'privatized', 'publicized'],
   installation_repositories: ['added', 'removed'],
   projects_v2_item: ['deleted'],
 })
 const DAY = 24 * 3600 * 1000
+const REFRESH_PR_ACTIONS = new Set(['synchronize', 'review_requested', 'review_request_removed', 'edited'])
 
 /** @returns {object} מעטפה, או {ignored:true, reason}, או {invalid:true, reason} */
 export function reduceWebhook(event, payload) {
@@ -46,6 +53,17 @@ export function reduceWebhook(event, payload) {
         if (!ni || !nr) return { invalid: true, reason: 'transfer_without_new_issue' }
         env.transfer = { newItem: normalizeItem('issue', ni, nr), newRepo: normalizeRepo(nr) }
       }
+    } else if (event === 'pull_request' && REFRESH_PR_ACTIONS.has(action)) {
+      env.repo = normalizeRepo(payload.repository ?? payload.pull_request.base.repo)
+      env.refresh = [{ number: payload.pull_request.number, nodeId: payload.pull_request.node_id ?? null }]
+    } else if (event === 'pull_request_review') {
+      env.repo = normalizeRepo(payload.repository)
+      env.refresh = [{ number: payload.pull_request?.number, nodeId: payload.pull_request?.node_id ?? null }]
+    } else if (event === 'check_suite' || event === 'workflow_run') {
+      env.repo = normalizeRepo(payload.repository)
+      const prs = (event === 'check_suite' ? payload.check_suite : payload.workflow_run)?.pull_requests ?? []
+      env.refresh = prs.filter((p) => Number.isInteger(p?.number)).map((p) => ({ number: p.number, nodeId: null }))
+      if (!env.refresh.length) return { ignored: true, reason: 'no_pull_request_in_checks_event' }
     } else if (event === 'pull_request') {
       env.item = normalizeItem('pr', payload.pull_request, payload.repository ?? payload.pull_request?.base?.repo)
       env.repo = normalizeRepo(payload.repository ?? payload.pull_request.base.repo)
@@ -126,6 +144,8 @@ export async function applyEnvelope(env, ctx) {
   const { store, cfg, now } = ctx
   const out = (outcome, reason, extra = {}) => ({ outcome, reason, ...extra })
 
+  if (env.refresh) return refreshPrs(env, ctx)
+
   if (env.event === 'issues' || env.event === 'pull_request') {
     const repoRec = await ensureRepo(ctx, env.repo)
     if (env.action === 'transferred') return handleTransfer(env, ctx, repoRec)
@@ -161,7 +181,7 @@ export async function applyEnvelope(env, ctx) {
   if (env.event === 'installation_repositories') {
     for (const r of env.reposAdded) {
       const cur = await store.getRepo(r.nodeId)
-      if (!cur) await store.putRepo({ nodeId: r.nodeId, id: r.id, name: r.name, fullName: r.fullName, previousNames: [], private: r.private, fork: false, archived: false, state: 'active', reason: null, firstSeenAt: now, lastSeenAt: now, missingRuns: 0, missingSince: null, forkActive: false, needsSweep: true })
+      if (!cur) await store.putRepo({ nodeId: r.nodeId, id: r.id, name: r.name, fullName: r.fullName, previousNames: [], private: r.private, fork: false, archived: false, state: 'active', reason: null, firstSeenAt: now, lastSeenAt: now, missingRuns: 0, missingSince: null, needsSweep: true })
       else if (cur.state === 'inaccessible') await store.putRepo({ ...cur, state: cur.archived ? 'archived' : 'active', reason: null, needsSweep: true })
     }
     for (const r of env.reposRemoved) {
@@ -186,6 +206,31 @@ export async function applyEnvelope(env, ctx) {
     return out('applied', 'tombstone')
   }
   return out('ignored', 'unsupported')
+}
+
+/**
+ * רענון שדות PR מאירוע. עם reader: מביאים פריט ואותות טריים ומריצים ingestItem (אידמפוטנטי; כתיבה רק על שינוי). בלי reader או כשהשליפה
+ * נכשלת: הרשומה מסומנת signalsStale והרענון השעתי משלים. PR שאינו במעקב: לא נוצר מכאן (opened/reconcile אחראים).
+ */
+async function refreshPrs(env, ctx) {
+  const { store, now } = ctx
+  const repoRec = await ensureRepo(ctx, env.repo)
+  const projectKey = projectForKind(ctx.projectsCfg, 'pr').key
+  let refreshed = 0; let stale = 0; let untracked = 0
+  for (const ref of env.refresh) {
+    const tracked = (await store.findItemsByRepoNumber(env.repo.nodeId, ref.number)).find((t) => t.projectKey === projectKey && t.kind === 'pr')
+    if (!tracked) { untracked += 1; continue }
+    if (ctx.github?.hasSignals) {
+      try {
+        const [item, sig] = await Promise.all([ctx.github.getItem(repoRec, 'pr', ref.number), ctx.github.getPrSignals(repoRec, ref.number)])
+        if (item && sig && item.nodeId === tracked.nodeId) { await ingestItem(item, ctx, { repoRec, source: `webhook:${env.event}.${env.action}`, enrichment: sig.signals }); refreshed += 1; continue }
+      } catch (err) { if (err.code === 'RATE_LIMITED') throw err }
+    }
+    await mutateItem(store, projectKey, tracked.nodeId, (cur) => (cur ? { ...cur, signalsStale: true } : null))
+    stale += 1
+  }
+  await audit(store, now, { event: 'item', decision: 'refresh', action: `${env.event}.${env.action}`, refreshed, stale, untracked, repo: env.repo.fullName })
+  return { outcome: 'applied', reason: 'refresh', refreshed, stale, untracked }
 }
 
 async function handleTransfer(env, ctx, _oldRepo) {
