@@ -139,6 +139,19 @@ test('waitingOn ל-issue: Status, תווית, PR מקושר; רק סימנים �
   assert.equal(issueWaiting({ state: 'closed', status: 'ממתין לסיווג', labels: [], linkedPrs: [] }).waitingOn, 'none')
 })
 
+test('waitingOn ל-issue: Status "בסקירה" אינו מסתיר PR סוגר שממתין לכותב (טיוטה / בדיקות נכשלו) — "בסקירה" הוא גם הסטטוס של "ממתין לכותב"', () => {
+  const w = (o) => issueWaiting({ state: 'open', status: 'בסקירה', labels: [], linkedPrs: [], ...o })
+  const pr = (o) => ({ key: 'a#1', state: 'open', merged: false, draft: false, ci: 'passing', closes: true, ...o })
+  assert.deepEqual(w({ linkedPrs: [pr({ ci: 'failing' })] }), { waitingOn: 'author', waitingBasis: 'linked-pr' })
+  assert.equal(w({ linkedPrs: [pr({ draft: true })] }).waitingOn, 'author')
+  // בלי PR שממתין לכותב — "בסקירה" נשאר "ממתין לסוקר"; אזכור בלבד אינו קובע
+  assert.equal(w({ linkedPrs: [pr()] }).waitingOn, 'reviewer')
+  assert.equal(w({ linkedPrs: [pr({ ci: 'failing', closes: false })] }).waitingOn, 'reviewer')
+  assert.equal(w({ linkedPrs: [pr({ ci: 'failing', state: 'closed' })] }).waitingOn, 'reviewer')
+  // סטטוסים אחרים אינם מושפעים
+  assert.equal(w({ status: 'ממתין לסיווג', linkedPrs: [pr({ ci: 'failing' })] }).waitingOn, 'triage')
+})
+
 test('fromIssueRow: מתאם ל-toIssueRow הקיים (אחרי enrich)', () => {
   const row = {
     ...toIssueRow({

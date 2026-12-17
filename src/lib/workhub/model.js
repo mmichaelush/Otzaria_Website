@@ -156,6 +156,9 @@ const INFO_LABELS = new Set(['needs-info', 'needs info', 'needs more info', 'wai
  */
 export function issueWaiting({ state, status, labels, linkedPrs }) {
   if (state !== 'open') return { waitingOn: 'none', waitingBasis: null }
+  // "בסקירה" הוא גם הסטטוס של "ממתין לכותב" / "ממתין לתיקון" (workflow/stages.js STAGE_MAPPING_GAPS): PR סוגר פתוח שממתין לכותב גובר עליו
+  const closingOpen = (linkedPrs || []).filter((p) => p.closes && p.state === 'open')
+  if (status === 'בסקירה' && closingOpen.some((p) => p.draft || p.ci === 'failing')) return { waitingOn: 'author', waitingBasis: 'linked-pr' }
   if (status && Object.hasOwn(STATUS_WAITING, status)) return { waitingOn: STATUS_WAITING[status], waitingBasis: 'project-status' }
   const ls = new Set((labels || []).map((l) => l.toLowerCase()))
   if ([...ls].some((l) => TRIAGE_LABELS.has(l))) return { waitingOn: 'triage', waitingBasis: 'label' }
