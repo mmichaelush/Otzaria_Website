@@ -154,7 +154,7 @@ test('transient transport failures are retried inside one request (bounded); per
   const slept = []
   const gh = createGithubReader(flaky, { sleep: async (ms) => { slept.push(ms) } })
   const r = await gh.listOrgRepos('Otzaria')
-  assert.equal(r.complete, true); assert.equal(calls, 3); assert.deepEqual(slept, [500, 1000])
+  assert.equal(r.complete, true); assert.equal(calls, 3); assert.deepEqual(slept, [1000, 2000])
   calls = -100
   const dead = createGithubReader({ get: async () => { throw new GithubReadError('transport', 'down') } }, { sleep: async () => {} })
   assert.equal((await dead.listOrgRepos('Otzaria')).complete, false)

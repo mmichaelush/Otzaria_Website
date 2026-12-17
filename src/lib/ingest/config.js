@@ -142,3 +142,26 @@ export function isEventDisabled(cfg, event, action) {
   const e = String(event).toLowerCase()
   return cfg.disabledEvents.has(e) || (action != null && cfg.disabledEvents.has(`${e}.${String(action).toLowerCase()}`))
 }
+
+/**
+ * סודות ה-webhook מהסביבה: `OTZ_INGEST_WEBHOOK_SECRET` (אחד, או כמה מופרדים בפסיק בזמן החלפת סוד). זורק אם חסר או קצר מ-16 תווים.
+ * הערך לעולם לא נרשם; השגיאה מזכירה רק את שם המשתנה.
+ */
+export function loadWebhookSecrets(env = process.env) {
+  const secrets = String(env.OTZ_INGEST_WEBHOOK_SECRET ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+  if (!secrets.length) fail('webhook_secret_missing', 'OTZ_INGEST_WEBHOOK_SECRET חסר')
+  if (secrets.length > 2) fail('webhook_secret_too_many', 'OTZ_INGEST_WEBHOOK_SECRET: עד שני סודות (חדש וישן) בזמן החלפה')
+  if (secrets.some((s) => s.length < 16)) fail('webhook_secret_short', 'OTZ_INGEST_WEBHOOK_SECRET: כל סוד חייב להיות לפחות 16 תווים')
+  return secrets
+}
+
+/** פרטי ההתקנה של ה-App מהסביבה (מזהים מספריים + מפתח פרטי PEM). זורק אם חסר. הערכים אינם נרשמים. */
+export function loadAppCredentials(env = process.env) {
+  const appId = String(env.OTZ_INGEST_APP_ID ?? '').trim()
+  const installationId = String(env.OTZ_INGEST_INSTALLATION_ID ?? '').trim()
+  const privateKey = String(env.OTZ_INGEST_APP_PRIVATE_KEY ?? '').replace(/\\n/g, '\n')
+  if (!/^\d{1,12}$/.test(appId)) fail('app_id_invalid', 'OTZ_INGEST_APP_ID חייב להיות מספרי')
+  if (!/^\d{1,12}$/.test(installationId)) fail('installation_id_invalid', 'OTZ_INGEST_INSTALLATION_ID חייב להיות מספרי')
+  if (!privateKey.includes('PRIVATE KEY')) fail('app_private_key_missing', 'OTZ_INGEST_APP_PRIVATE_KEY חסר או אינו PEM')
+  return { appId, installationId, privateKey }
+}

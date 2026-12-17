@@ -97,7 +97,7 @@ const TRANSIENT = new Set(['transport', 'SERVER_ERROR'])
  * @param {{quotaFraction?:number, gql?:{query:Function}|null, retries?:number, sleep?:(ms:number)=>Promise<void>, org?:string}} [opts]
  *   retries: ניסיונות חוזרים לכשל זמני (transport / 5xx) בתוך בקשה אחת. gql: transport של שאילתות לשדות ה-PR (אופציונלי).
  */
-export function createGithubReader(transport, { quotaFraction = 0.2, gql = null, retries = 2, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), org = 'Otzaria' } = {}) {
+export function createGithubReader(transport, { quotaFraction = 0.2, gql = null, retries = 3, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), org = 'Otzaria' } = {}) {
   const rate = { limit: null, remaining: null, reset: null }
   let requests = 0
   let gqlRemaining = null // מכסת GraphQL נפרדת ממכסת ה-REST (core)
@@ -108,7 +108,7 @@ export function createGithubReader(transport, { quotaFraction = 0.2, gql = null,
     for (let attempt = 0; ; attempt++) {
       try { return await getOnce(path) } catch (e) {
         if (!TRANSIENT.has(e.code) || attempt >= retries) throw e
-        await sleep(500 * 2 ** attempt)
+        await sleep(1000 * 2 ** attempt)
       }
     }
   }
@@ -139,7 +139,7 @@ export function createGithubReader(transport, { quotaFraction = 0.2, gql = null,
         return r.body.data
       } catch (e) {
         if (!TRANSIENT.has(e.code) || attempt >= retries) throw e
-        await sleep(500 * 2 ** attempt)
+        await sleep(1000 * 2 ** attempt)
       }
     }
   }

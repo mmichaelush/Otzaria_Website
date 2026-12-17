@@ -69,11 +69,11 @@ export async function getScanFailure(store, nodeId) {
   const f = await store.getCursor(failKey(nodeId))
   return f && !f.cleared ? f : null
 }
-async function recordScanFailure(store, cfg, repo, error, now) {
+async function recordScanFailure(store, cfg, repo, error, now, detail = '') {
   const prev = await getScanFailure(store, repo.nodeId)
   const attempts = (prev?.attempts ?? 0) + 1
   const delay = Math.min(cfg.scanRetry.maxMs, cfg.scanRetry.baseMs * 2 ** (attempts - 1))
-  const rec = { attempts, firstFailedAt: prev?.firstFailedAt ?? now, lastFailedAt: now, nextRetryAt: now + delay, error: String(error).slice(0, 200), repo: repo.fullName }
+  const rec = { attempts, firstFailedAt: prev?.firstFailedAt ?? now, lastFailedAt: now, nextRetryAt: now + delay, error: String(error).slice(0, 200), detail: String(detail).slice(0, 200), repo: repo.fullName }
   await store.putCursor(failKey(repo.nodeId), rec, now)
   await audit(store, now, { event: 'scan', decision: 'repo_scan_failed', repo: repo.fullName, attempts, error: rec.error, nextRetryAt: rec.nextRetryAt })
   return rec
@@ -149,8 +149,8 @@ async function sweepRepo({ repo, store, github, cfg, projectsCfg, now, sink, rep
     return { status: 'done' }
   } catch (e) {
     if (e.code === 'RATE_LIMITED') { rep.failedRepos.push({ repo: repo.fullName, error: e.code }); rep.partial = true; rep.stoppedBy = 'rate_limited'; rep.resumeFrom = repo.fullName; return { status: 'stopped' } }
-    const f = await recordScanFailure(store, cfg, repo, e.code ?? e.message, now)
-    rep.failedRepos.push({ repo: repo.fullName, error: e.code ?? e.message, attempts: f.attempts, nextRetryAt: f.nextRetryAt })
+    const f = await recordScanFailure(store, cfg, repo, e.code ?? e.message, now, e.message)
+    rep.failedRepos.push({ repo: repo.fullName, error: e.code ?? e.message, detail: String(e.message).slice(0, 200), attempts: f.attempts, nextRetryAt: f.nextRetryAt })
     return { status: 'failed' }
   }
 }

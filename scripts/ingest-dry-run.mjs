@@ -54,7 +54,7 @@ const inner = createGithubReader(transport, { gql: gqlTransport, org })
 
 // פריטים שכבר בלוחות (קריאה בלבד, REST). הם מסוננים לפני התכנון וסופרים כ"כבר בלוח".
 const existing = { issues: await inner.listProjectContentIds(org, issuesNumber), pullRequests: prsNumber ? await inner.listProjectContentIds(org, prsNumber) : new Set() }
-const counters = { alreadyOnBoard: { issues: 0, pullRequests: 0 }, existingPrItemsInLegacyIssuesProject: 0, perRepo: {} }
+const counters = { alreadyOnBoard: { issues: 0, pullRequests: 0 }, existingPrItemsInLegacyIssuesProject: 0, perRepo: {}, onBoardByRepo: {} }
 const github = new Proxy(inner, {
   get(target, prop) {
     if (prop !== 'listItems') { const v = target[prop]; return typeof v === 'function' ? v.bind(target) : v }
@@ -63,7 +63,7 @@ const github = new Proxy(inner, {
       const keep = []
       for (const it of res.items) {
         const key = it.kind === 'issue' ? 'issues' : 'pullRequests'
-        if (existing[key].has(it.nodeId)) { counters.alreadyOnBoard[key] += 1; continue }
+        if (existing[key].has(it.nodeId)) { counters.alreadyOnBoard[key] += 1; counters.onBoardByRepo[repoRec.fullName] = (counters.onBoardByRepo[repoRec.fullName] ?? 0) + 1; continue }
         if (it.kind === 'pr' && existing.issues.has(it.nodeId)) counters.existingPrItemsInLegacyIssuesProject += 1
         keep.push(it)
       }
@@ -91,6 +91,8 @@ const mutations = ops.reduce((s, o) => s + opWriteCount(o), 0)
 const prCount = toAdd.filter((t) => t.kind === 'pr').length
 const prEnrichment = 0 // שדות ה-PR נמדדים בפועל (GraphQL) וכלולים ב-opWriteCount; אין עוד הערכה
 const coverage = await buildCoverageReport({ store, cfg, projectsCfg, now })
+for (const row of coverage.repos) { row.alreadyOnBoard = counters.onBoardByRepo[row.repo] ?? 0; if (row.gap != null) row.gap -= row.alreadyOnBoard } // פריטים שכבר ב-#2 מסוננים לפני התכנון
+coverage.gaps = coverage.repos.filter((r) => r.status === 'covered' && r.gap != null && r.gap !== 0).map((r) => ({ repo: r.repo, gap: r.gap, openOnGithub: r.openOnGithub }))
 const prRecords = (await store.listItems('pullRequests')).filter((r) => r.state === 'open')
 const dist = (f) => prRecords.reduce((a, r) => { const k = f(r) ?? '(לא נכתב)'; a[k] = (a[k] ?? 0) + 1; return a }, {})
 const prSignals = { openPrs: prRecords.length, withSignals: prRecords.filter((r) => r.signalsAt).length, ci: dist((r) => r.fields?.ci?.optionName), review: dist((r) => r.fields?.review?.optionName), conflicts: dist((r) => r.fields?.conflicts?.optionName), waiting: dist((r) => r.fields?.waiting?.optionName), mergeReady: prRecords.filter((r) => r.signals?.mergeReady).length, mergeabilityPending: prRecords.filter((r) => r.signals?.mergeabilityPending).length, draft: prRecords.filter((r) => r.draft).length, hiddenAutomated: prRecords.filter((r) => r.hidden).length }
@@ -110,7 +112,7 @@ const out = {
     pullRequests: prsNumber ? { number: prsNumber, itemsAlreadyOnBoard: counters.alreadyOnBoard.pullRequests } : { number: null, status: 'planned, not created yet', existingPrItemsInProject2: counters.existingPrItemsInLegacyIssuesProject, note: 'ה-PRs שכבר ב-#2 יועברו בשלב M2; הקליטה אידמפוטנטית (addProjectV2ItemById על פריט קיים מחזיר אותו)' },
   },
   policy: { excludeLabels: cfg.excludeLabels, closedBackfillDays: cfg.policy.closedBackfillDays, closedWindowDays: cfg.policy.closedWindowDays, repoPolicy: { excludes: Object.values(cfg.repoPolicy.repos).filter((r) => r.mode === 'exclude').map((r) => ({ repo: r.name, reason: r.reason })), automated: cfg.repoPolicy.defaults.automated, inactiveAfterDays: cfg.repoPolicy.defaults.inactiveAfterDays }, limits: cfg.limits },
-  registry: { total: repos.length, byState: stateCounts, private: repos.filter((r) => r.private).length, forks: repos.filter((r) => r.fork).length, forksCovered: repos.filter((r) => r.fork && coverage.repos.find((c) => c.repo === r.fullName)?.status === 'covered').length, newRepos: report.discovery?.newRepos ?? [], discoveryComplete: report.discovery?.complete ?? null },
+  registry: { total: repos.length, byState: stateCounts, private: repos.filter((r) => r.private).length, forks: repos.filter((r) => r.fork).length, forksCovered: repos.filter((r) => r.fork && coverage.repos.find((c) => c.repo === r.fullName)?.status === 'covered').length, discoveryComplete: report.discovery?.complete ?? null },
   sweep: { reposSwept: report.reposSwept, reposCovered: report.reposCovered, enrichment: report.enrichment, enrichmentFailedRepos: report.enrichmentFailedRepos ?? [], reposSkipped: report.reposSkipped, items: report.items, byDecision: report.byDecision, skipped: report.skipped, failedRepos: report.failedRepos, partial: report.partial, stoppedBy: report.stoppedBy },
   totals: {
     wouldAdd: toAdd.length,

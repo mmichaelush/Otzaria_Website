@@ -15,22 +15,30 @@
 | `executor.js`, `rateLimit.js`, `githubWriter.js` | הרצת התור: מכסה, מפסק מעגל, חזרה מכשל חלקי, dead letter, writer עם שתי מוטציות בלבד |
 | `githubRead.js` | קריאה בלבד (`gh api -i -X GET`), דפדוף, בדיקת מכסה |
 | `store.memory.js`, `store.mongo.js`, `fakeMongo.js` | ממשק אחסון + מימוש Mongo + test double (אותה סוויטת חוזה) |
-| `permissions.js` | הרשאות מינימום לאפליקציה, חיתוך משתמש∩אפליקציה |
+| `permissions.js` | הרשאות מינימום לאפליקציה, פיצול לפי שלב (dry-run / live), מניפסט ליצירת ה-App, חיתוך משתמש∩אפליקציה |
+| `prSignals.js` | שדות PR מ-GraphQL: CI, סקירה, מבקשי סקירה, mergeable, איסויים מקושרים, "ממתין", ו"מוכן למיזוג" (לא על CI בלבד) |
+| `repoPolicy.js` | מדיניות מאגרים: החרגה רק עם נימוק מתועד, PRs אוטומטיים (קליטה / הסתרה בתצוגות), זיהוי מאגר לא פעיל. fork אינו סיבה להחרגה |
+| `coverage.js` | דוח כיסוי לפי מאגר וסוג פריט (JSON + טבלה בעברית) |
+| `appAuth.js` | JWT של ה-App, טוקן התקנה עם מטמון, ו-transports (REST, שאילתות, writer) בטוקן התקנה. מוזרק; לא מחובר |
+| `testWorld.js` | GitHub מדומה (REST + GraphQL) לבדיקות בלבד |
 | `service.js` | הרכבה: `receiveWebhook`, `processInbox`, `sweep`, `reconcile`, `drain`, `health` |
-| `../../../scripts/ingest-dry-run.mjs` | CLI קריאה בלבד מול הארגון החי |
+| `../../../scripts/ingest-dry-run.mjs` | CLI קריאה בלבד מול הארגון החי (REST ב-GET בלבד, GraphQL כשאילתה בלבד); מפיק גם דוח כיסוי |
+| `../../../scripts/ingest-app-manifest.mjs` | מדפיס את מניפסט ה-App (לא יוצר דבר) |
 
 ## מתגים
 
 - כתיבה ל-GitHub רק כש-`OTZ_INGEST_ENABLED=true` **וגם** `OTZ_INGEST_DRY_RUN=false`. כל ערך אחר = תכנון ולוג בלבד (`would_write` ביומן).
 - כיבוי: `OTZ_INGEST_DISABLE=all` (הכל), או `issues,pull_request.closed` (סוגי אירוע); דגל `kill` באחסון (`service.setKill(true)`, בלי פריסה); השעיית ה-App ב-GitHub.
-- `OTZ_INGEST_REPOS_ALLOW` / `_DENY` (deny גובר), `OTZ_INGEST_FORKS_ALLOW`, `OTZ_INGEST_EXCLUDE_LABELS` (ברירת מחדל `auto-report`; ריק = בלי החרגה), `OTZ_INGEST_WRITES_PER_HOUR` (ברירת מחדל 400, תקרה 500), `OTZ_INGEST_WRITES_PER_MINUTE` (60/80), `OTZ_INGEST_SPACING_MS` (1100, מינימום 1000), `OTZ_INGEST_CLOSED_WINDOW_DAYS` (30), `OTZ_INGEST_FORK_ACTIVITY_DAYS` (30).
+- `OTZ_INGEST_REPOS_ALLOW` / `_DENY` (deny גובר; חירום, בלי נימוק), `OTZ_INGEST_REPO_POLICY` (JSON, ראו repoPolicy.js: החרגה **רק** עם נימוק, קליטת/הסתרת PRs אוטומטיים, סף חוסר פעילות), `OTZ_INGEST_CLOSED_BACKFILL_DAYS` (ברירת מחדל 0: הקליטה הראשונית היא פתוחים בלבד), `OTZ_INGEST_WEBHOOK_SECRET` (סוד אחד, או שניים מופרדים בפסיק בזמן החלפה), `OTZ_INGEST_APP_ID` / `_INSTALLATION_ID` / `_APP_PRIVATE_KEY`, `OTZ_INGEST_EXCLUDE_LABELS` (ברירת מחדל `auto-report`; ריק = בלי החרגה), `OTZ_INGEST_WRITES_PER_HOUR` (ברירת מחדל 400, תקרה 500), `OTZ_INGEST_WRITES_PER_MINUTE` (60/80), `OTZ_INGEST_SPACING_MS` (1100, מינימום 1000), `OTZ_INGEST_CLOSED_WINDOW_DAYS` (30: פריט שנסגר בתוך החלון, אחרי תחילת הסנכרון, נשמר ומתעדכן).
 - ערך פגום זורק שגיאה, לא ברירת מחדל שקטה.
 
 ## החלטות עיצוב
 
 - **זהות:** nodeId של התוכן והמאגר. מפתח הרשומה `לוח:nodeId`; מספר הוא תצוגה בלבד. הכפילות נחסמת בשלוש שכבות: מזהה מסירה (7 ימים), רשומה לפי nodeId, ו-`opKey` בתור (+ `addProjectV2ItemById` אידמפוטנטי בעצמו).
 - **ניתוב:** issue ← Issues, PR ← Pull Requests (`projectForKind`). ה-op נושא מפתח לוח ושם אפשרות; מזהי Project/שדה/אפשרות נפתרים רק מה-registry של אותו לוח ו-`assertOwnedBy` מוודא בעלות. סוג המזהה (I_/PR_) נבדק.
-- **קליטה:** PR נקלט לפי מאגר היעד, בלי קשר לענף המקור. בוטים וסוכנים נקלטים עם `מקור` (אדם/אוטומציה/סוכן/לא ידוע). סגורים: רק לא-אוטומטיים בחלון 30 יום. Forks: רק ברשימה מפורשת או עם פריט פתוח של אדם/סוכן ב-30 הימים האחרונים. מאגר בארכיון: לא קולטים חדשים, הקיימים נשארים.
+- **קליטה:** PR נקלט לפי מאגר היעד, בלי קשר לענף המקור. בוטים וסוכנים נקלטים עם `מקור` (אדם/אוטומציה/סוכן/לא ידוע). **הקליטה הראשונה: כל הפתוחים בלבד**; פריט שנסגר אחרי תחילת הסנכרון נשמר (חלון 30 יום) ומארכב לפי מדיניות 90 הימים (המדיניות מתועדת; השירות אינו מארכב ואינו מוחק). **Forks הם מאגרים רגילים** (אין החרגה בגלל fork). החרגה רק במדיניות מאגרים עם נימוק מתועד. PRs אוטומטיים נקלטים תמיד כברירת מחדל; "הסתרה בתצוגות" = פילטר `-מקור:אוטומציה` בתצוגות (נבדק חי: נתמך), בלי לחסום קליטה. מאגר בארכיון: לא קולטים חדשים, הקיימים נשארים. מאגר חדש נכלל אוטומטית ומדווח (`newRepos`).
+- **שדות PR:** נשלפים ב-GraphQL (שאילתה בלבד) בסריקה, ברענון השעתי ובאירועי `pull_request_review` / `check_suite` / `workflow_run` / `synchronize` / `review_requested`. "מוכן למיזוג" דורש: לא טיוטה, CI עבר, אישור, אין התנגשויות, GitHub מדווח CLEAN, וכלל הגנה גלוי. `mergeable: UNKNOWN` אינו נכתב כ"אין התנגשויות". `ממתין=מתחזק` רק כשמוכן; אושר וירוק אך לא CLEAN = `החלטה`. בלי transport של GraphQL הפריטים נקלטים בלי השדות האלה ומסומנים לרענון.
+- **כשל סריקה:** נשמר באחסון עם backoff (15 דקות ← 6 שעות), ה-reconcile המצטבר מנסה שוב מאגר שלא נסרק, והתראה `repo_scan_failing` אחרי 3 כשלים. בקשת REST/GraphQL עם כשל זמני מנסה שוב פעמיים בתוך הבקשה.
 - **אירוע ישן:** לא מחזיר מצב אחורה (`updated_at`). מסירה לא-בסדר או חוזרת נותנת אותה תוצאה.
 - **העברת issue:** nodeId חדש נקלט, השדות (Status/תחום/ממתין) מועתקים מהישן, נרשם קשר ישן←חדש, והפריט הישן לא מוסר מהלוח (התנהגותו לא אומתה; ראו "לאימות").
 - **הסרה ידנית מהלוח** (`projects_v2_item.deleted`): מצבה ל-30 יום, לא מוסיפים שוב.
@@ -50,4 +58,7 @@
 - התנהגות הפריט הישן בלוח אחרי העברת issue (מאגר ניסוי).
 - האפשרות "לא ידוע" בשדה `מקור` אינה קיימת (3 אפשרויות); בלעדיה הצעד מדולג ומתועד.
 - אפשרויות Status ל-PR (בעבודה, בסקירה, מוזג, נסגר) קיימות רק בלוח ה-PRs. בלוח יחיד הצעד מדולג.
-- `pull_request_review`, `check_suite`, `workflow_run` (CI/סקירה/התנגשויות) מטופלים ב-reconcile בשלב הבא: השדות האלה אינם נכתבים בגרסה הזו (ראו `enrichment` ב-`planItem`).
+- `check_suite` / `workflow_run` של PR מ-fork מגיעים בלי מערך `pull_requests` (מגבלת GitHub): הם מתעלמים, והרענון השעתי משלים.
+- שדות `המתנה` (תאריך) ו`איסויים` נכתבים; `תלויות` בין PRs אינו נגזר אוטומטית (טקסט ידני).
+- ארכוב פריטים סגורים אחרי 90 יום: מתועד בלבד; `archiveProjectV2Item` אינו ב-ALLOWED_MUTATIONS.
+- ה-route באתר ותהליך ההרצה התקופתית עדיין לא נכתבו (דורשים אישור פריסה). התקנה: `docs/project-sync/INSTALL.he.md`.
