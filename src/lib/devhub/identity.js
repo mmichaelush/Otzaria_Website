@@ -20,15 +20,43 @@ async function defaultResolve(sessionUser) {
 }
 
 /**
+ * ה-login הנוכחי של חשבון GitHub לפי המזהה המספרי היציב (GET /user/{id}). ה-login ששמור באתר נקבע
+ * בזמן הקישור ועלול להתיישן: אחרי שינוי שם משתמש ב-GitHub השם הישן משתחרר ויכול להיתפס בידי אדם אחר,
+ * ואז שאילתות החיפוש ובדיקת ההרשאה למאגרים פרטיים היו רצות על החשבון של מישהו אחר.
+ * מחזיר null כשהחשבון לא נמצא, כשהתשובה אינה של אותו id או כשהשם אינו תקין (נכשל סגור).
+ * @param {{ restStatus: Function }} github
+ * @param {number} id
+ * @returns {Promise<string|null>}
+ */
+export async function resolveGithubLoginById(github, id) {
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return null
+  const r = await github.restStatus(`/user/${id}`)
+  if (r.status !== 200 || r.data?.id !== id) return null
+  const login = r.data?.login
+  return typeof login === 'string' && GITHUB_LOGIN_RE.test(login) ? login : null
+}
+
+/**
  * @param {{ id?: string } | null | undefined} sessionUser
- * @param {{ resolve?: (user: any) => Promise<{id:number, login:string|null}|null> }} [deps]
+ * @param {{ resolve?: (user: any) => Promise<{id:number, login:string|null}|null>,
+ *   currentLogin?: (id: number) => Promise<string|null> }} [deps]
+ *   currentLogin — כשמועבר, ה-login נקבע לפי ה-id (resolveGithubLoginById) ולא לפי הערך השמור; כישלון = אין זהות.
  * @returns {Promise<{ id: number, login: string } | null>} רק זהות עם login תקין (הוא נכנס לשאילתות חיפוש)
  */
-export async function getViewerGithubIdentity(sessionUser, { resolve = defaultResolve } = {}) {
+export async function getViewerGithubIdentity(sessionUser, { resolve = defaultResolve, currentLogin = null } = {}) {
   if (!sessionUser) return null
   const identity = await resolve(sessionUser)
-  if (!identity || typeof identity.login !== 'string' || !GITHUB_LOGIN_RE.test(identity.login)) return null
-  return { id: identity.id, login: identity.login }
+  if (!identity) return null
+  let login = identity.login
+  if (currentLogin) {
+    try {
+      login = await currentLogin(identity.id)
+    } catch {
+      return null
+    }
+  }
+  if (typeof login !== 'string' || !GITHUB_LOGIN_RE.test(login)) return null
+  return { id: identity.id, login }
 }
 
 /**

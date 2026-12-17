@@ -10,7 +10,7 @@ import User from '@/models/User'
 import { hasAppReportsAccess } from '@/lib/roles'
 import { getDevhubGithubConfig } from './flags.js'
 import { getDevhubGithub } from './github.js'
-import { getViewerGithubIdentity } from './identity.js'
+import { getViewerGithubIdentity, resolveGithubLoginById } from './identity.js'
 import { createRepoAccess } from './visibility.js'
 
 export function devhubSession() {
@@ -33,7 +33,8 @@ export async function devhubGithubContext() {
   const config = getDevhubGithubConfig()
   const github = getDevhubGithub(config)
   if (!github) return { configured: false, session, config }
-  const identity = await getViewerGithubIdentity(session?.user)
+  // ה-login נקבע לפי ה-id המספרי היציב ולא לפי השם השמור (שיכול להתיישן אחרי שינוי שם ב-GitHub)
+  const identity = await getViewerGithubIdentity(session?.user, { currentLogin: (id) => resolveGithubLoginById(github, id) })
   return {
     configured: true,
     session,
