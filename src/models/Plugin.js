@@ -80,6 +80,28 @@ const PluginSchema = new mongoose.Schema(
     approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     approvedAt: { type: Date },
 
+    // "תוסף מאומת": תוצרי ההפצה (גרסה + SHA-256 של הקובץ) שמנהל תוספים אימת
+    // (/api/admin/plugins/<id>/verification). קובץ חדש אינו מאומת אלא אם המנהל המאשר העביר אליו את האימות.
+    verifiedArtifacts: [{
+      _id: false,
+      version: { type: String, required: true, maxlength: 40 },
+      sha256: { type: String, required: true },
+      verifiedAt: { type: Date, default: null },
+      verifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }
+    }],
+    // נגזר: התוצר הנוכחי ב-verifiedArtifacts (src/lib/pluginVerifiedArtifacts.js); מחושב מחדש בכל שינוי.
+    // אחרת התוסף במדור "הרחבות". ראו src/lib/pluginSections.js.
+    isVerified: { type: Boolean, default: false, index: true },
+    // האימות האחרון — לתצוגה
+    verifiedAt: { type: Date, default: null },
+    verifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    // הצהרת המפתח (חובה בטופס ההעלאה): תוכן תורני שנכתב או נוצר בבינה מלאכותית. מנהל רשאי לתקן.
+    aiTorahContent: { type: Boolean, default: false },
+    // מנהל קבע את aiTorahContent — מכאן עריכה של המפתח אינה משנה אותו (אחרת הנקודה האדומה הייתה בידיו)
+    aiTorahContentSetByAdmin: { type: Boolean, default: false },
+    // מתי השתנו הסימנים (רשימת המאומתים, isVerified, aiTorahContent) — ה-iat של אסימוני האמון; עולה ממש
+    trustMarksUpdatedAt: { type: Date, default: null },
+
     // מידע על ההגשה האחרונה ועדכונים ממתינים
     submissionType: {
       type: String,
@@ -136,6 +158,12 @@ const PluginSchema = new mongoose.Schema(
     suspendedAt: { type: Date, default: null },
     suspendedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     suspendedByRole: { type: String, enum: ['owner', 'admin', null], default: null },
+
+    // הרשומה הוחלפה בתוסף אחר בחנות (למשל מעבר למזהה חדש / לתוסף שירות). נקבע בניהול התוספים בלבד,
+    // דרך /api/admin/plugins/<id>/successor. רשומה מוחלפת אינה מופיעה בקטלוג (getListedPluginFilter),
+    // ודף התוסף מפנה למחליף במקום להציע התקנה. ההורדה ובדיקת העדכונים ממשיכות לעבוד (צרכנים
+    // חיצוניים), ובבדיקת העדכונים מצורפים פרטי המחליף. ראו src/lib/pluginSuccessor.js.
+    supersededBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Plugin', default: null, index: true },
 
     // הערה: מנגנון ההצמדה (isPinned/pinnedAt) בוטל ב-31/07/2026 והוחלף
     // ב"תוספים נבחרים" (StoreSettings.featuredPluginIds) — הנבחרים ממוינים

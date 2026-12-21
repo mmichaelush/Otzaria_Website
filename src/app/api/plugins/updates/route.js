@@ -6,11 +6,14 @@ import { getClientIp } from '@/lib/client-ip'
 import { PUBLIC_PLUGIN_FILTER } from '@/lib/pluginStore'
 import { APP_VERSION_PARAM, isValidAppVersion } from '@/lib/pluginCompatibility'
 import { parseUpdateRequestList, resolvePluginUpdates, MAX_UPDATE_REQUESTS } from '@/lib/pluginUpdates'
+import { PLUGIN_MARK_SELECT, withPluginMarks } from '@/lib/pluginSections'
+import { pluginArtifactTrustToken } from '@/lib/pluginTrustToken'
 
 // GET /api/plugins/updates?appVersion=0.9.97&plugins=<uid>@<installedVer>,...
 //   → בדיקת עדכונים ב-batch עבור אפליקציית אוצריא: לכל תוסף מותקן (מזוהה לפי
 //     pluginUid מה-manifest) האם קיימת גרסה תואמת חדשה יותר, וקישור הורדה
 //     מוצמד-גרסה. uid שאינו בחנות (או מוסתר/מושהה) מושמט מהתשובה בשקט.
+//     רשומה שהוחלפה בתוסף אחר (Plugin.supersededBy) — מקבלת בנוסף supersededBy: { id, uid, name, storeUrl }.
 //
 // נתיב ציבורי שאפליקציות קוראות לו מחזורית — מוגבל-קצב ועד 100 תוספים לבקשה.
 export async function GET(request) {
@@ -42,12 +45,23 @@ export async function GET(request) {
       pluginUid: { $in: requests.map((r) => r.uid) },
       ...PUBLIC_PLUGIN_FILTER
     })
-      .select('pluginUid version status compatibleWith maxAppVersion requiresNetwork pluginFileExt pluginFileSize pluginFileSha256 versions updatedAt hasService')
+      .select('pluginUid version status compatibleWith maxAppVersion requiresNetwork pluginFileExt pluginFileSize pluginFileSha256 versions updatedAt hasService isApproved serviceState.lastRegularVersion serviceState.currentPluginReview supersededBy')
       .lean()
+      // שדות הסימנים — ל-withPluginMarks שלמטה
+      .select(PLUGIN_MARK_SELECT)
 
-    const updates = resolvePluginUpdates(plugins, requests, appVersion)
+    // רשומות שהוחלפו בתוסף אחר (uid חדש) — פרטי המחליף הציבורי מצורפים לתשובה (supersededBy)
+    const successorIds = [...new Set(plugins.filter((p) => p.supersededBy).map((p) => String(p.supersededBy)))]
+    const successors = successorIds.length === 0
+      ? new Map()
+      : new Map((await Plugin.find({ _id: { $in: successorIds }, ...PUBLIC_PLUGIN_FILTER, supersededBy: null }).select('name pluginUid').lean())
+        .map((doc) => [String(doc._id), doc]))
+
+    const updates = resolvePluginUpdates(plugins, requests, appVersion, successors)
     return NextResponse.json(
-      { appVersion, updates },
+      // כל רשומה (גם hasUpdate:false) נושאת trustToken של הגרסה המותקנת, ו-hasUpdate גם targetTrustToken
+      // של הגרסה המוצעת (src/lib/pluginSections.js, pluginTrustToken.js). isVerified/aiTorahContent — לתצוגה.
+      { appVersion, updates: withPluginMarks(updates, plugins, requests, pluginArtifactTrustToken) },
       // TTL קצר: פשרה מכוונת — השהיית תוסף עלולה להתעכב עד כדי כך בהעלמות מהתשובה
       { headers: { 'Cache-Control': 'public, max-age=20, stale-while-revalidate=60' } }
     )

@@ -13,7 +13,7 @@ import { buildIssueTitle, buildIssueBody, buildMergeComment, issueLabels } from 
 import { planPublication, parseAppVersion, compareAppVersions, isGenericHangSignature, isShortRunnerHangSignature } from './merge.js';
 import { planClosureNotifications, closureKind, closureReplyReport, CLOSURE_TEXT_HE, pickClosingComment, CLOSING_COMMENT_MAX_CHARS } from './state-change.js';
 import { createUnsubscribeToken, verifyUnsubscribeToken, buildUnsubscribeUrl } from './unsubscribe.js';
-import { getAppReportsConfig } from './config.js';
+import { getAppReportsConfig, labelAssignees } from './config.js';
 import { verifyGithubSignature } from './webhook.js';
 import crypto from 'node:crypto';
 import { hasAppReportsAccess, ALL_ADMIN_ROLES, ROLE_LABELS } from '../roles.js';
@@ -208,6 +208,39 @@ test('תא בטבלה: קו נטוי הפוך לפני קו אנכי אינו ש
   }
   assert.equal(cells.length, 4);
   assert.match(cells[2], /win \\\| 11 \| x/);
+});
+
+test('גרסת ספרייה: מהשדה, ובלעדיו מהאבחון של גרסה ישנה; ערך פגום לא דוחה את הדיווח', async () => {
+  const diagnostics = (version) => ({ appInfo: { library: { version } } });
+  const libraryVersion = async (over) => (await validateAppReport(manual(over))).value.libraryVersion;
+  assert.equal(await libraryVersion({ libraryVersion: ' 43 ' }), '43');
+  assert.equal(await libraryVersion({ attachments: { diagnostics: diagnostics('42') } }), '42');
+  assert.equal(await libraryVersion({ libraryVersion: '43', attachments: { diagnostics: diagnostics('42') } }), '43');
+  assert.equal(await libraryVersion({}), '');
+  assert.equal(await libraryVersion({ attachments: undefined }), '');
+  for (const bad of [43, { v: 1 }, '', 'x'.repeat(51)]) {
+    const r = await validateAppReport(manual({ libraryVersion: bad, attachments: { diagnostics: diagnostics(7) } }));
+    assert.equal(r.ok, true);
+    assert.equal(r.value.libraryVersion, '');
+  }
+  assert.equal(await libraryVersion({ libraryVersion: 7, attachments: { diagnostics: diagnostics('42') } }), '42');
+  assert.equal(await libraryVersion({ attachments: { diagnostics: { appInfo: 'x' } } }), '');
+});
+
+test('גרסת ספרייה: הטביעה לא משתנה, ולכן דיווח שנשלח שוב מגרסה ישנה עדיין מזוהה ככפול', async () => {
+  const without = (await validateAppReport(manual())).value;
+  const withVersion = (await validateAppReport(manual({ libraryVersion: '43' }))).value;
+  assert.equal(computeContentHash(withVersion), computeContentHash(without));
+});
+
+test('גרסת ספרייה בטבלה: שורה רק כשהיא ידועה, בכל שלושת סוגי הטקסט', async () => {
+  const value = (await validateAppReport(manual({ libraryVersion: '43|x' }))).value;
+  const row = (text) => text.split('\n').find((l) => l.startsWith('| גרסת ספרייה'));
+  assert.equal(row(buildIssueBody({ ...value, signatureHash: null })), '| גרסת ספרייה | 43\\|x |');
+  assert.ok(row(buildMergeComment(value)));
+  const old = { ...value, libraryVersion: undefined };
+  assert.equal(row(buildIssueBody({ ...old, signatureHash: null })), undefined);
+  assert.equal(row(buildMergeComment({ ...old, libraryVersion: '' })), undefined);
 });
 
 // ---------------------------------------------------------------- merge decision
@@ -589,4 +622,10 @@ test('minidump: פתיחת gzip מאפשרת ל-event loop להתקדם', async 
   } finally {
     await tick;
   }
+});
+
+test('אחראים לפי תגית: ברירת מחדל linker, תגית עם נקודתיים, ערך ריק מבטל', () => {
+  assert.deepEqual(getAppReportsConfig({}).triageLabelAssignees, { linker: 'Y-PLONI' });
+  assert.deepEqual(labelAssignees(' linker : a , area:reader:b, bad, :c, d:'), { linker: 'a', 'area:reader': 'b' });
+  assert.deepEqual(getAppReportsConfig({ APP_REPORTS_TRIAGE_LABEL_ASSIGNEES: '' }).triageLabelAssignees, {});
 });
