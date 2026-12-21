@@ -98,16 +98,16 @@ describe("edit routes for a service plugin", () => {
     expect((await (await ownerGET(request(), context)).json()).serviceEnabled).toBe(false);
   });
 
-  it.each([true, false])("converts an approved=%s legacy plugin and redirects to a usable service submission", async (approved) => {
+  it.each([true, false])("converts an approved=%s legacy plugin, keeps its approval and redirects to a usable service submission", async (approved) => {
     Object.assign(plugin, { hasService: false, isApproved: approved, pluginUid: null });
     vi.stubEnv("SERVICE_PLUGINS_ENABLED", "true");
     m.manifest.mockResolvedValue({ id: "org.legacy.plugin" });
     const response = await ownerPUT(editRequest(), context);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      plugin: { hasService: true, isApproved: false }, pendingApproval: false, serviceSubmissionUrl: `/plugins/${ID}/service`,
+      plugin: { hasService: true, isApproved: approved }, pendingApproval: false, serviceSubmissionUrl: `/plugins/${ID}/service`,
     });
-    expect(plugin).toMatchObject({ pluginUid: "org.legacy.plugin", hasService: true, isApproved: false });
+    expect(plugin).toMatchObject({ pluginUid: "org.legacy.plugin", hasService: true, isApproved: approved });
     if (approved) expect(plugin.serviceState).toMatchObject({ lastRegularVersion: "1.0.0" });
     expect(plugin.save).toHaveBeenCalledOnce();
     expect(m.mail).not.toHaveBeenCalled();
@@ -157,6 +157,18 @@ describe("edit routes for a service plugin", () => {
     expect(plugin.hasService).toBe(false);
     expect(plugin.save).not.toHaveBeenCalled();
     expect(m.saveFile).not.toHaveBeenCalled();
+  });
+
+  it("converting an approved plugin keeps it listed, so trustMarksUpdatedAt does not change", async () => {
+    const t0 = new Date("2026-12-01T00:00:00Z");
+    Object.assign(plugin, { hasService: false, pluginUid: "org.plugin", trustMarksUpdatedAt: t0 });
+    vi.stubEnv("SERVICE_PLUGINS_ENABLED", "true");
+    (plugin.save as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    expect((await ownerPUT(editRequest(), context)).status).toBe(200);
+    expect(plugin.isApproved).toBe(true);
+    expect(plugin.hasService).toBe(true);
+    expect((plugin.trustMarksUpdatedAt as Date).getTime()).toBe(t0.getTime());
+    expect(plugin.$where).toMatchObject({ trustMarksUpdatedAt: t0 });
   });
 
   it("keeps the regular plugin available when its original manifest cannot identify it", async () => {

@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { createElement, useCallback, useEffect, useMemo, useRef } from 'react'
 import { submissionKind } from '@/lib/adminPlugins/pluginsQuery'
 import {
   approveUpdateConfirm, approvedMessage, bulkResultText, deleteForeverConfirm, deleteVersionConfirm, displayName, quoted, rejectConfirm,
@@ -13,6 +13,7 @@ import { useBusyIds } from '@/components/admin/list/useBusyIds'
 import { errorToast } from '@/components/admin/list/adminRequest'
 import { refreshAdminBadgeCounts } from '@/components/admin/shell/useAdminBadgeCounts'
 import * as api from './pluginsApi'
+import VerifyNewVersionField from './VerifyNewVersionField'
 
 /**
  * הפעולות על תוספים — אחת לכל המסך (שורה, מגירה ופעולות מרובות). כל פעולה:
@@ -90,8 +91,15 @@ export function usePluginActions({ data, toast, confirm, openApprove, openEdit, 
       openApprove(plugin)
       return
     }
-    if (!(await confirm(approveUpdateConfirm(plugin)))) return
-    await performApprove(plugin)
+    // תוסף מאומת שהעדכון מחליף את קובצו: הקובץ החדש מאומת רק אם המנהל מסמן זאת במפורש
+    const options = approveUpdateConfirm(plugin)
+    const carry = { verifyNewVersion: false }
+    if (plugin.isVerified === true && plugin.pendingUpdate.assetSources?.pluginFile === 'pending') {
+      options.body = createElement('div', { className: 'flex flex-col gap-3' }, options.body,
+        createElement(VerifyNewVersionField, { onChange: (checked) => { carry.verifyNewVersion = checked } }))
+    }
+    if (!(await confirm(options))) return
+    await performApprove(plugin, carry.verifyNewVersion ? { verifyNewVersion: true } : undefined)
   }, [openApprove, confirm, performApprove])
 
   const reject = useCallback(async (plugin) => {
@@ -204,6 +212,21 @@ export function usePluginActions({ data, toast, confirm, openApprove, openEdit, 
     }
   }, [confirm, track, setApproved, setPending, toast, fail])
 
+  // סימון "הוחלף בתוסף אחר" / ביטולו. מחזירה האם הצליח (כדי שהטופס יתנקה רק אז).
+  const setSuccessor = useCallback(async (plugin, successor) => {
+    try {
+      const res = await track([plugin._id], () => api.setPluginSuccessor(plugin._id, successor))
+      const supersededBy = res?.supersededBy?.id ?? null
+      setApproved((list) => list.map((p) => (p._id === plugin._id ? { ...p, supersededBy } : p)))
+      toast.show({ message: res?.message || (supersededBy ? 'התוסף סומן כמוחלף' : 'סימון ההחלפה בוטל') })
+      refresh()
+      return true
+    } catch (error) {
+      fail(error, successor === null ? 'לא הצלחנו לבטל את סימון ההחלפה.' : 'לא הצלחנו לסמן את התוסף כמוחלף.')
+      return false
+    }
+  }, [track, setApproved, toast, refresh, fail])
+
   const edit = useCallback(async (plugin) => {
     try {
       const result = await track([plugin._id], () => api.loadEditData(plugin._id))
@@ -218,11 +241,30 @@ export function usePluginActions({ data, toast, confirm, openApprove, openEdit, 
     }
   }, [track, toast, openEdit, fail])
 
+  // אימות ("תוסף מאומת") וסימון התוכן התורני מבינה מלאכותית — נשמר מיד, בשתי הרשימות
+  const setMarks = useCallback(async (plugin, marks) => {
+    try {
+      const res = await track([plugin._id], () => api.setPluginMarks(plugin._id, marks))
+      const patch = {
+        isVerified: res.isVerified, verifiedAt: res.verifiedAt, verifiedBy: res.verifiedBy, aiTorahContent: res.aiTorahContent,
+        verifiedArtifacts: res.verifiedArtifacts,
+      }
+      const apply = (list) => list.map((p) => (p._id === plugin._id ? { ...p, ...patch } : p))
+      setApproved(apply)
+      setPending(apply)
+      toast.show({ message: res.message || 'השינוי נשמר' })
+      return true
+    } catch (error) {
+      fail(error, 'isVerified' in marks ? 'לא הצלחנו לעדכן את האימות.' : 'לא הצלחנו לעדכן את הסימון.')
+      return false
+    }
+  }, [track, setApproved, setPending, toast, fail])
+
   const actions = useMemo(() => ({
-    approve, performApprove, reject, unapprove, deleteForever, deleteVersion, edit, assign,
+    approve, performApprove, reject, unapprove, deleteForever, deleteVersion, edit, assign, setSuccessor, setMarks,
     suspend: (list, options) => setSuspended(list, 'suspend', options),
     resume: (list, options) => setSuspended(list, 'resume', options),
-  }), [approve, performApprove, reject, unapprove, deleteForever, deleteVersion, edit, assign, setSuspended])
+  }), [approve, performApprove, reject, unapprove, deleteForever, deleteVersion, edit, assign, setSuccessor, setMarks, setSuspended])
 
   return { actions, busy, bulkProgress, stopping, stopBulk }
 }

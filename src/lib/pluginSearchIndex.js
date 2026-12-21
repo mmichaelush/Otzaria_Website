@@ -1,6 +1,7 @@
 import MiniSearch from 'minisearch'
 import Plugin from '@/models/Plugin'
 import { getStoreSettings } from '@/models/StoreSettings'
+import { getListedPluginFilter } from '@/lib/pluginStore'
 import { normalizeHebrew, tokenizeHebrew, expandTermVariants } from '@/lib/hebrewSearchNormalize'
 import { effectiveRatingScore, DEFAULT_PRIOR_AVG, RATING_MAX } from '@/lib/pluginRating'
 
@@ -20,7 +21,9 @@ const SELECT_FIELDS = [
   'pluginFileName', 'pluginFileExt', 'pluginFileSize', 'pluginFileSha256', 'image', 'screenshots',
   'originalDate', 'fileUpdatedAt', 'downloadCount', 'versions', 'updatedAt', 'createdAt',
   'ratingCount', 'ratingAvg', 'ratingVerifiedCount', 'ratingBreakdown', 'ratingScore',
-  'hasService'
+  'hasService', 'serviceState.lastRegularVersion', 'serviceState.currentPluginReview', 'isVerified', 'aiTorahContent',
+  // אסימון האמון (formatPluginForPublic)
+  'pluginUid', 'verifiedArtifacts', 'verifiedAt', 'trustMarksUpdatedAt'
 ].join(' ')
 
 let cache = { index: null, docs: new Map(), builtAt: 0 }
@@ -56,7 +59,7 @@ export async function getSearchIndex() {
   if (cache.index && Date.now() - cache.builtAt < TTL_MS) return cache
 
   const [plugins, settings] = await Promise.all([
-    Plugin.find({ isApproved: true, isHidden: false, isSuspended: { $ne: true } })
+    Plugin.find(await getListedPluginFilter())
       .select(SELECT_FIELDS)
       .lean(),
     getStoreSettings()
