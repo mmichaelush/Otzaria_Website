@@ -282,3 +282,16 @@ test('dead letter: a payload that keeps failing is parked, others continue', asy
   assert.equal(rep.dead, 1, 'TypeError on a malformed envelope is permanent')
   assert.deepEqual((await store.listInbox({ status: 'dead' })).map((e) => e.id), ['poison-aaaaaaaa'])
 })
+
+
+test('removing the same content from a foreign board does not tombstone our board', async () => {
+  const { svc, store } = setup({ cfg: liveCfg() })
+  const r = repo('otzaria'); const i = issue(r, 1)
+  await send(svc, 'issues', issuesEvent(r, 'opened', i)); await svc.processInbox()
+  const rec = await store.getItem('issues', i.node_id)
+  await store.putItem({ ...rec, phase: 'added', projectItemId: 'PVTI_ours' }, { expectV: rec.v })
+  await send(svc, 'projects_v2_item', { action: 'deleted', projects_v2_item: { node_id: 'PVTI_foreign', project_node_id: 'PVT_foreign', content_node_id: i.node_id }, sender: user('alice') })
+  await svc.processInbox()
+  assert.equal((await store.getItem('issues', i.node_id)).phase, 'added')
+  assert.equal(await store.getTombstone('issues', i.node_id, NOW), null)
+})

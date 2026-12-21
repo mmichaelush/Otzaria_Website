@@ -1,3 +1,4 @@
+import { reservationDecision } from './writeReservation.js'
 /**
  * ממשק האחסון של שירות הקליטה + מימוש בזיכרון (test double). המימוש האמיתי: store.mongo.js. שניהם עוברים את אותה סוויטת
  * חוזה (store.contract.test.mjs). השירות לא נשען על זיכרון תהליך: כל מצב (מסירות, תור, סמנים, יומן כתיבות, מפסק) כאן.
@@ -31,6 +32,7 @@ export function createMemoryStore() {
   const cursors = new Map()
   const ops = new Map()
   const writes = []
+  let reservations = null
   const state = new Map()
   const audit = []
   let opSeq = 0
@@ -101,16 +103,23 @@ export function createMemoryStore() {
     async putCursor(name, value, now) { cursors.set(name, { value: clone(value), updatedAt: now }) },
 
     async enqueueOp(op, now) {
-      const same = ops.get(op.opKey)
-      if (same) {
-        if (same.status === 'pending' || same.status === 'in_progress') return { status: 'duplicate' }
-        if (same.status === 'dead') return { status: 'dead_letter_exists' }
-      }
+      let same = ops.get(op.opKey)
       const pending = [...ops.values()].find((o) => o.status === 'pending' && o.supersedeKey === op.supersedeKey)
-      if (pending && pending.opKey !== op.opKey) {
+      if (pending) {
+        if (Object.entries(op.fields).every(([key, value]) => JSON.stringify(pending.fields[key]) === JSON.stringify(value))) return { status: 'duplicate' }
+        pending.stepsDone = pending.stepsDone.filter((step) => !Object.keys(op.fields).some((key) => step === `field:${key}` && JSON.stringify(pending.fields[key]) !== JSON.stringify(op.fields[key])))
         pending.fields = { ...pending.fields, ...clone(op.fields) }
         pending.reason = op.reason
         return { status: 'merged' }
+      }
+      if (same) {
+        if (same.status === 'in_progress') {
+          if (Object.entries(op.fields).every(([key, value]) => JSON.stringify(same.fields[key]) === JSON.stringify(value))) return { status: 'duplicate' }
+          op = { ...op, opKey: `${op.opKey}:after:${same.seq}` }
+          same = ops.get(op.opKey)
+          if (same?.status === 'pending' || same?.status === 'in_progress') return { status: 'duplicate' }
+        }
+        if (same?.status === 'dead') return { status: 'dead_letter_exists' }
       }
       ops.set(op.opKey, { ...clone(op), seq: ++opSeq, status: 'pending', retryAt: 0, attempts: 0, stepsDone: [], createdAt: now })
       return { status: 'enqueued' }
@@ -135,6 +144,12 @@ export function createMemoryStore() {
     async listOps({ status } = {}) { return [...ops.values()].filter((o) => !status || o.status === status).sort((a, b) => a.seq - b.seq).map(clone) },
     async countOps(status) { return [...ops.values()].filter((o) => o.status === status).length },
 
+    async reserveWrite(cfg, now, nodeId) {
+      const result = reservationDecision(reservations ?? writes, cfg, now, nodeId)
+      if (result.ok) reservations = result.history
+      const { history: _history, ...budget } = result
+      return budget
+    },
     async recordWrite(w) { writes.push(clone(w)) },
     async countWrites(since) { return writes.filter((w) => w.at >= since).length },
     async lastWriteAt() { return writes.reduce((m, w) => Math.max(m, w.at), 0) },

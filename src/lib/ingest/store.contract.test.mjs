@@ -4,6 +4,7 @@ import { createMemoryStore } from './store.memory.js'
 import { createMongoStore } from './store.mongo.js'
 import { createFakeMongoDb } from './fakeMongo.js'
 
+import { liveCfg } from './testFixtures.js'
 import { startRealMongo } from './testing/realMongo.js'
 
 const impls = { memory: () => createMemoryStore(), mongo: () => createMongoStore(createFakeMongoDb()) }
@@ -18,6 +19,45 @@ const T0 = 1_800_000_000_000
 const op = (opKey, supersedeKey, fields = { status: { optionName: 'x' } }) => ({ opKey, supersedeKey, type: 'add_item', project: 'issues', content: { nodeId: 'I_kwDOabc' }, fields, reason: 't' })
 
 for (const [name, make] of Object.entries(impls)) {
+  test(`[${name}] reservations serialize concurrent workers and persist across retries`, async () => {
+    const s = make(); const cfg = liveCfg()
+    const results = await Promise.all(Array.from({ length: 6 }, (_, i) => s.reserveWrite(cfg, T0, `I_${i}`)))
+    assert.equal(results.filter((r) => r.ok).length, 1)
+    assert.equal((await s.reserveWrite(cfg, T0 + cfg.limits.spacingMs, 'I_next')).ok, true)
+    assert.equal((await s.reserveWrite(cfg, T0 + cfg.limits.spacingMs, 'I_same_time')).ok, false)
+  })
+
+  test(`[${name}] merging a changed field retries it after a partial failure`, async () => {
+    const s = make()
+    await s.enqueueOp(op('partial', 'same'), T0)
+    await s.claimOp(T0, 1000)
+    await s.markOpStep('partial', 'add')
+    await s.markOpStep('partial', 'field:status')
+    await s.nackOp('partial', { now: T0, retryAt: T0 + 1000 })
+    await s.enqueueOp(op('changed', 'same', { status: { optionName: 'new' } }), T0)
+    const merged = await s.claimOp(T0 + 1001, 1000)
+    assert.equal(merged.fields.status.optionName, 'new')
+    assert.deepEqual(merged.stepsDone, ['add'])
+  })
+
+  test(`[${name}] a field reverting before drain restores the latest value`, async () => {
+    const s = make()
+    await s.enqueueOp(op('a', 'same', { status: { optionName: 'a' } }), T0)
+    await s.enqueueOp(op('b', 'same', { status: { optionName: 'b' } }), T0)
+    await s.enqueueOp(op('a', 'same', { status: { optionName: 'a' } }), T0)
+    assert.equal((await s.claimOp(T0, 1000)).fields.status.optionName, 'a')
+  })
+
+  test(`[${name}] reverting a merged op already in progress queues the correction`, async () => {
+    const s = make()
+    await s.enqueueOp(op('a', 'same', { status: { optionName: 'a' } }), T0)
+    await s.enqueueOp(op('b', 'same', { status: { optionName: 'b' } }), T0)
+    const first = await s.claimOp(T0, 1000)
+    await s.enqueueOp(op('a', 'same', { status: { optionName: 'a' } }), T0)
+    await s.ackOp(first.opKey, T0)
+    assert.equal((await s.claimOp(T0, 1000)).fields.status.optionName, 'a')
+  })
+
   test(`[${name}] deliveries: new, duplicate, conflict (same id other body), retry after lease`, async () => {
     const s = make()
     assert.equal((await s.claimDelivery('d1', 'h1', T0, 1000)).status, 'new')

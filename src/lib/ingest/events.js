@@ -197,8 +197,11 @@ export async function applyEnvelope(env, ctx) {
     if (!contentNodeId) return out('ignored', 'no_content_id')
     const kind = contentNodeId.startsWith('PR_') ? 'pr' : contentNodeId.startsWith('I_') ? 'issue' : null
     if (!kind) return out('ignored', 'content_not_issue_or_pr')
-    const projectKey = projectForKind(ctx.projectsCfg, kind).key
+    const project = projectForKind(ctx.projectsCfg, kind)
+    const projectKey = project.key
     const tracked = await store.getItem(projectKey, contentNodeId)
+    const projectId = project.id ?? (ctx.getRegistry ? (await ctx.getRegistry()).projectId(projectKey) : null)
+    if (projectId ? env.projectItem.projectNodeId !== projectId : !itemNodeId || tracked?.projectItemId !== itemNodeId) return out('ignored', 'project_id_mismatch')
     if (tracked && tracked.projectItemId && itemNodeId && tracked.projectItemId !== itemNodeId) return out('ignored', 'item_id_mismatch')
     await store.putTombstone(projectKey, contentNodeId, { until: now + cfg.policy.tombstoneDays * DAY, by: env.sender?.login ?? null, at: now })
     if (tracked) await mutateItem(store, projectKey, contentNodeId, (cur) => (cur ? { ...cur, phase: 'removed_by_human' } : null))

@@ -1,6 +1,7 @@
 // תהליך עבודה לבדיקת מקביליות מול Mongo אמיתי: node storeWorker.mjs <uri> <dbName> <scenario> <startAtMs> <json-args>
 // כל התהליכים ממתינים לאותו startAt ורצים בו-זמנית. הפלט: שורת JSON אחת ב-stdout.
 import mongoose from 'mongoose'
+import { liveCfg } from '../testFixtures.js'
 import { createMongoStore } from '../store.mongo.js'
 
 const [uri, dbName, scenario, startAt, rawArgs] = process.argv.slice(2)
@@ -12,7 +13,9 @@ const op = (opKey) => ({ opKey, supersedeKey: `s:${opKey}`, type: 'add_item', pr
 while (Date.now() < Number(startAt)) await new Promise((r) => setTimeout(r, 1))
 
 const result = {}
-if (scenario === 'delivery') {
+if (scenario === 'reserve') {
+  Object.assign(result, await store.reserveWrite(liveCfg(), args.now, `I_${process.pid}`))
+} else if (scenario === 'delivery') {
   result.status = (await store.claimDelivery(args.id, 'digest', Date.now(), 60_000)).status
 } else if (scenario === 'inbox') {
   result.claimed = []

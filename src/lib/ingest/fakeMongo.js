@@ -7,7 +7,7 @@ const clone = (v) => (v === undefined ? v : structuredClone(v))
 function matchValue(actual, cond) {
   if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
     for (const [op, v] of Object.entries(cond)) {
-      if (op === '$lte') { if (!(actual <= v)) return false } else if (op === '$lt') { if (!(actual < v)) return false } else if (op === '$gte') { if (!(actual >= v)) return false } else if (op === '$gt') { if (!(actual > v)) return false } else if (op === '$ne') { if (actual === v) return false } else if (op === '$in') { if (!v.includes(actual)) return false } else throw new Error(`fakeMongo: unsupported operator ${op}`)
+      if (op === '$exists') { if ((actual !== undefined) !== v) return false } else if (op === '$lte') { if (!(actual <= v)) return false } else if (op === '$lt') { if (!(actual < v)) return false } else if (op === '$gte') { if (!(actual >= v)) return false } else if (op === '$gt') { if (!(actual > v)) return false } else if (op === '$ne') { if (actual === v) return false } else if (op === '$in') { if (!v.includes(actual)) return false } else throw new Error(`fakeMongo: unsupported operator ${op}`)
     }
     return true
   }

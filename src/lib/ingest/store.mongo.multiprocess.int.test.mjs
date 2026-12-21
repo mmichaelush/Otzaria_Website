@@ -25,6 +25,14 @@ function runWorkers(dbName, scenario, argsPerWorker) {
 if (real) {
   test.after(() => real.stop())
 
+  test(`[mongo אמיתי, ${WORKERS} תהליכים] תקציב כתיבה: מקום אחד בלבד בכל מרווח`, async () => {
+    const dbName = `mp${dbCounter++}`
+    const now = Date.now()
+    const results = await runWorkers(dbName, 'reserve', () => ({ now }))
+    assert.equal(results.filter((r) => r.ok).length, 1)
+    assert.ok(results.filter((r) => !r.ok).every((r) => r.reason === 'spacing'))
+  })
+
   test(`[mongo אמיתי, ${WORKERS} תהליכים] אותה מסירה נתבעת בידי תהליך אחד בלבד`, async () => {
     const dbName = `mp${dbCounter++}`
     for (let round = 0; round < 5; round++) {

@@ -65,3 +65,14 @@
 - שדות `המתנה` (תאריך) ו`איסויים` נכתבים; `תלויות` בין PRs אינו נגזר אוטומטית (טקסט ידני).
 - ארכוב פריטים סגורים אחרי 90 יום: מתועד בלבד; `archiveProjectV2Item` אינו ב-ALLOWED_MUTATIONS.
 - ה-routes והקרון נכתבו אך לא נפרסו ולא הופעלו; webhook אמיתי, App אמיתי וכתיבה ל-GitHub לא נבדקו. התקנה: `docs/project-sync/INSTALL.he.md`.
+
+### Concurrency and cancellation
+
+Every mutation reserves shared capacity atomically in the store before contacting GitHub.
+Reservations cover spacing and minute/hour/item limits across workers and survive restarts;
+failed or uncertain requests retain their reservation conservatively. The reservation history
+is bounded by a rolling day and the global hourly cap. The successful-write ledger remains
+separate for reporting. The kill flag is checked between mutations (an already-sent request
+cannot be cancelled), and queued work for removed/deleted/transferred items is discarded.
+Merging a changed field into a partially completed operation resets that field's checkpoint.
+Webhook bodies are bounded while streaming and authenticated before runtime/DB initialization.

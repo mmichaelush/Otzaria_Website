@@ -262,6 +262,7 @@ export async function reconcileOpenSets(d) {
   if (!d.skipDiscovery) await discoverRepos({ store, github, cfg, now })
   const pendingKeys = new Set([...(await store.listOps({ status: 'pending' })), ...(await store.listOps({ status: 'in_progress' }))].map((o) => o.supersedeKey))
   const tracked = (await Promise.all(['issues', 'pullRequests'].map((k) => store.listItems(k)))).flat()
+  const trackedById = new Map(tracked.map((t) => [`${t.projectKey}:${t.nodeId}`, t]))
   for (const repo of await store.listRepos()) {
     if (!repoDecision(repo, cfg).include) continue
     const live = new Map()
@@ -280,7 +281,7 @@ export async function reconcileOpenSets(d) {
       }
       for (const item of live.values()) {
         const projectKey = projectForKind(projectsCfg, item.kind).key
-        const rec = tracked.find((t) => t.nodeId === item.nodeId && t.projectKey === projectKey)
+        const rec = trackedById.get(`${projectKey}:${item.nodeId}`)
         const onBoard = rec && (rec.phase === 'added' || (rec.phase === 'queued' && pendingKeys.has(`add_item:${projectKey}:${item.nodeId}`)))
         if (onBoard) {
           // כבר בלוח: מרעננים רק את שדות ה-PR (CI, סקירה, התנגשויות, ממתין) כשיש אותות טריים; ingestItem אידמפוטנטי.

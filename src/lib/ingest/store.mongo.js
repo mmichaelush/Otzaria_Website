@@ -1,3 +1,4 @@
+import { reservationDecision } from './writeReservation.js'
 /**
  * מימוש Mongo של ממשק האחסון (ראו store.memory.js לחוזה). מקבל `db` של דרייבר mongodb (או `mongoose.connection.db`),
  * לא מייבא mongoose, ולכן נבדק בלי מסד נתונים אמיתי מול fakeMongo.js (אותה סוויטת חוזה כמו המימוש בזיכרון).
@@ -105,16 +106,19 @@ export function createMongoStore(db, { prefix = 'ingest_' } = {}) {
       // שהושלמה = replaceOne מותנה ב-status:'done'. מי שהפסיד במרוץ קורא את המצב מחדש (pending/in_progress = duplicate).
       for (let attempt = 0; attempt < 3; attempt++) {
         const same = await c.ops.findOne({ _id: op.opKey })
+        const pending = await c.ops.findOne({ status: 'pending', supersedeKey: op.supersedeKey })
+        if (pending) {
+          if (Object.entries(op.fields).every(([key, value]) => JSON.stringify(pending.fields[key]) === JSON.stringify(value))) return { status: 'duplicate' }
+          const r = await c.ops.updateOne({ _id: pending._id, status: 'pending', revision: pending.revision ?? { $exists: false } }, { $inc: { revision: 1 }, $set: { stepsDone: (pending.stepsDone ?? []).filter((step) => !Object.keys(op.fields).some((key) => step === `field:${key}` && JSON.stringify(pending.fields[key]) !== JSON.stringify(op.fields[key]))), fields: { ...pending.fields, ...op.fields }, reason: op.reason } })
+          if (r.matchedCount === 1) return { status: 'merged' }
+          continue
+        }
+        if (same?.status === 'in_progress' && !Object.entries(op.fields).every(([key, value]) => JSON.stringify(same.fields[key]) === JSON.stringify(value))) {
+          op = { ...op, opKey: `${op.opKey}:after:${same.seq}` }
+          continue
+        }
         if (same?.status === 'pending' || same?.status === 'in_progress') return { status: 'duplicate' }
         if (same?.status === 'dead') return { status: 'dead_letter_exists' }
-        if (!same) {
-          // מיזוג לפי supersedeKey רק לפעולה חדשה (לא ל-opKey קיים), כמו בגרסה בזיכרון
-          const pending = await c.ops.findOne({ status: 'pending', supersedeKey: op.supersedeKey })
-          if (pending && pending._id !== op.opKey) {
-            const r = await c.ops.updateOne({ _id: pending._id, status: 'pending' }, { $set: { fields: { ...pending.fields, ...op.fields }, reason: op.reason } })
-            if (r.matchedCount === 1) return { status: 'merged' }
-          }
-        }
         const doc = { ...op, _id: op.opKey, seq: await nextSeq('opSeq'), status: 'pending', retryAt: 0, attempts: 0, stepsDone: [], createdAt: now }
         if (!same) {
           try { await c.ops.insertOne(doc); return { status: 'enqueued' } } catch (e) { if (!isDup(e)) throw e }
@@ -135,6 +139,22 @@ export function createMongoStore(db, { prefix = 'ingest_' } = {}) {
     async listOps({ status } = {}) { return c.ops.find(status ? { status } : {}).sort({ seq: 1 }).toArray() },
     async countOps(status) { return c.ops.countDocuments({ status }) },
 
+    async reserveWrite(cfg, now, nodeId) {
+      const _id = 'writeReservations'
+      for (let attempt = 0; attempt < 20; attempt++) {
+        let current = await c.state.findOne({ _id })
+        if (!current) {
+          const history = await c.writes.find({ at: { $gte: now - 86400000 } }).toArray()
+          try { await c.state.insertOne({ _id, revision: 0, history }) } catch (e) { if (!isDup(e)) throw e }
+          current = await c.state.findOne({ _id })
+        }
+        const result = reservationDecision(current.history, cfg, now, nodeId)
+        if (!result.ok) return result
+        const r = await c.state.updateOne({ _id, revision: current.revision }, { $set: { history: result.history }, $inc: { revision: 1 } })
+        if (r.matchedCount === 1) return { ok: true, waitMs: 0, reason: null }
+      }
+      return { ok: false, waitMs: 1000, reason: 'budget_busy' }
+    },
     async recordWrite(w) { await c.writes.insertOne({ ...w }) },
     async countWrites(since) { return c.writes.countDocuments({ at: { $gte: since } }) },
     async lastWriteAt() { return (await c.writes.find({}).sort({ at: -1 }).limit(1).toArray())[0]?.at ?? 0 },

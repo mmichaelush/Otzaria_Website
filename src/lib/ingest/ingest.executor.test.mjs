@@ -248,3 +248,29 @@ test('github writer: only the two allowed mutations; refuses when writes are dis
   for (const q of ['mutation{deleteProjectV2Item(input:{projectId:"x",itemId:"y"}){deletedItemId}}', 'mutation{archiveProjectV2Item(input:{}){item{id}}}', 'mutation{addComment(input:{})}']) assert.throws(() => assertAllowedMutation(q), /not allowed/)
   assert.ok(sent.every(([q]) => !/delete|archive|addComment|issue\(/i.test(q)))
 })
+
+
+test('kill toggled during a drain stops before the next mutation and releases the op', async () => {
+  const { registry, cfg: pcfg } = registryFor(); const cfg = liveCfg()
+  const store = createMemoryStore(); const c = mkClock()
+  await enqueueItems(store, cfg, pcfg, [rn('issue', issue(repo('otzaria'), 1))])
+  let calls = 0
+  const writer = { async addItem() { calls++; await store.putState('kill', { on: true }); return { itemId: 'PVTI_stop' } }, async setFieldValue() { calls++ } }
+  const rep = await run({ store, cfg, projectsCfg: pcfg, writer, getRegistry: async () => registry, ...c })
+  assert.equal(calls, 1)
+  assert.equal(rep.stoppedBy, 'kill_switch')
+  assert.equal(await store.countOps('pending'), 1)
+})
+
+
+test('queued add cannot restore content removed before drain', async () => {
+  const { registry, cfg: pcfg } = registryFor(); const cfg = liveCfg()
+  const store = createMemoryStore(); const c = mkClock(); const writer = fakeWriter()
+  const item = rn('issue', issue(repo('otzaria'), 1))
+  await enqueueItems(store, cfg, pcfg, [item])
+  const rec = await store.getItem('issues', item.nodeId)
+  await store.putItem({ ...rec, phase: 'removed_by_human' }, { expectV: rec.v })
+  await run({ store, cfg, projectsCfg: pcfg, writer, getRegistry: async () => registry, ...c })
+  assert.equal(writer.calls.length, 0)
+  assert.equal((await store.getItem('issues', item.nodeId)).phase, 'removed_by_human')
+})

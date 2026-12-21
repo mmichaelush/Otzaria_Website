@@ -28,9 +28,9 @@ export function composeIngestService({ env = process.env, db, fetch: f = globalT
     const auth = createInstallationAuth({ ...loadAppCredentials(env), fetch: f, clock })
     const gql = assertReadOnlyGraphql(createTokenGraphqlQuery({ getToken: auth.getToken, fetch: f }))
     github = createGithubReader(assertReadOnlyTransport(createTokenTransport({ getToken: auth.getToken, fetch: f })), { gql, org: cfg.org })
+    getRegistry = createRegistryProvider({ gql, projectsCfg, clock })
     if (cfg.writesAllowed) {
       writer = createGithubWriter({ graphql: createTokenGraphqlWriter({ getToken: auth.getToken, fetch: f }), cfg })
-      getRegistry = createRegistryProvider({ gql, projectsCfg, clock })
     }
   }
   const service = createIngestService({ store, cfg, projectsCfg, secret: secrets, github, writer, getRegistry, clock })
@@ -43,7 +43,9 @@ export function getIngestRuntime() {
   if (!cached) {
     cached = (async () => {
       await connectDB()
-      return composeIngestService({ db: mongoose.connection.db })
+      const runtime = composeIngestService({ db: mongoose.connection.db })
+      await runtime.store.ensureIndexes()
+      return runtime
     })().catch((e) => { cached = null; throw e })
   }
   return cached

@@ -11,9 +11,8 @@
 import { assertIdKind, projectByKey } from '../projects/projectConfig.js'
 import { audit } from './audit.js'
 import { mutateItem } from './itemState.js'
-import { backoffMs, breakerFailure, breakerStatus, breakerSuccess, checkWriteBudget, classifyError } from './rateLimit.js'
+import { backoffMs, breakerFailure, breakerStatus, breakerSuccess, classifyError } from './rateLimit.js'
 
-const DAY = 24 * 3600 * 1000
 const MAX_INLINE_WAIT_MS = 5000
 
 export const stepsFor = (op) => [...(op.type === 'add_item' ? ['add'] : []), ...Object.keys(op.fields).map((k) => `field:${k}`)]
@@ -52,6 +51,7 @@ export async function drain({ store, cfg, projectsCfg, writer, getRegistry, cloc
   if (registry.problems.length) return { ...rep, stoppedBy: 'registry_problems', problems: registry.problems }
 
   while (rep.opsDone + rep.deadLettered < maxOps) {
+    if ((await store.getState('kill'))?.on) { rep.stoppedBy = 'kill_switch'; break }
     const br = await breakerStatus(store, clock())
     if (br.open) { rep.stoppedBy = 'breaker_open'; rep.nextEligibleAt = br.openUntil; break }
     const op = await store.claimOp(clock(), cfg.queue.opLeaseMs)
@@ -88,20 +88,30 @@ async function runOp({ op, store, cfg, projectsCfg, writer, registry, clock, sle
   let itemId = (await store.getItem(op.project, op.content.nodeId))?.projectItemId ?? null
   for (const step of stepsFor(op)) {
     if (done.has(step)) continue
-    // תקציב: מחכים קצת אם צריך, אחרת משחררים את ה-op ועוצרים.
-    for (;;) {
-      const b = await checkWriteBudget(store, cfg, clock())
-      if (b.ok) break
-      if (b.waitMs <= MAX_INLINE_WAIT_MS) { await sleep(b.waitMs); continue }
-      await store.releaseOp(op.opKey, { retryAt: clock() + b.waitMs })
-      rep.stoppedBy = b.reason; rep.nextEligibleAt = clock() + b.waitMs
-      return 'stop'
-    }
-    if ((await store.countItemWrites(op.content.nodeId, clock() - DAY)) >= cfg.limits.maxWritesPerItemPerDay) {
-      await store.releaseOp(op.opKey, { retryAt: clock() + 3600 * 1000 })
-      await audit(store, clock(), { event: 'write', decision: 'item_write_limit', op: op.opKey, item: op.content.key })
+    const current = await store.getItem(op.project, op.content.nodeId)
+    if (current && (['removed_by_human', 'deleted'].includes(current.phase) || current.transferredTo)) {
+      await store.ackOp(op.opKey, clock())
+      rep.opsDone += 1
       return 'continue'
     }
+    const stop = async () => {
+      await store.releaseOp(op.opKey, { retryAt: clock() })
+      rep.stoppedBy = 'kill_switch'
+      return 'stop'
+    }
+    const reserve = async () => {
+      for (;;) {
+        if ((await store.getState('kill'))?.on) { await stop(); return false }
+        const b = await store.reserveWrite(cfg, clock(), op.content.nodeId)
+        if (b.ok) return true
+        if (b.waitMs <= MAX_INLINE_WAIT_MS) { await sleep(b.waitMs); continue }
+        await store.releaseOp(op.opKey, { retryAt: clock() + b.waitMs })
+        rep.stoppedBy = b.reason; rep.nextEligibleAt = clock() + b.waitMs
+        return false
+      }
+    }
+    if (!(await reserve())) return 'stop'
+    if ((await store.getState('kill'))?.on) return stop()
     try {
       const projectId = registry.assertOwnedBy(op.project, 'project', registry.projectId(op.project))
       if (step === 'add') {
@@ -114,6 +124,7 @@ async function runOp({ op, store, cfg, projectsCfg, writer, registry, clock, sle
           itemId = assertIdKind('item', r.itemId, 'itemId')
           await persistItemId(store, op, itemId)
           await store.recordWrite({ at: clock(), projectKey: op.project, itemNodeId: op.content.nodeId })
+          if (!(await reserve())) return 'stop'
         }
         const key = step.slice('field:'.length)
         let resolved

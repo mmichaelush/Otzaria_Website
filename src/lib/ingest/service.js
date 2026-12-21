@@ -26,7 +26,7 @@ export function createIngestService({ store, cfg, projectsCfg, secret, github = 
   /** מונים לניטור (קירוב: קריאה-שינוי-כתיבה לא אטומית בין תהליכים; הערכים לתצוגה והתראות, לא לחיוב). */
   const count = async (name, n = 1) => { const m = (await store.getState('metrics')) ?? {}; m[name] = (m[name] ?? 0) + n; m.updatedAt = clock(); await store.putState('metrics', m) }
   const isKilled = async () => cfg.killAll || Boolean((await store.getState('kill'))?.on)
-  const sinkCtx = () => { const now = clock(); const sink = createOpSink({ store, cfg, now }); return { sink, ctx: { store, cfg, projectsCfg, now, sink, github, canonicalize: Boolean(github) } } }
+  const sinkCtx = () => { const now = clock(); const sink = createOpSink({ store, cfg, now }); return { sink, ctx: { store, cfg, projectsCfg, now, sink, github, getRegistry, canonicalize: Boolean(github) } } }
 
   return {
     async setKill(on, reason = null) { await store.putState('kill', { on: Boolean(on), reason, at: clock() }); await audit(store, clock(), { event: 'control', decision: on ? 'kill_on' : 'kill_off', reason }) },
@@ -35,9 +35,9 @@ export function createIngestService({ store, cfg, projectsCfg, secret, github = 
     async receiveWebhook({ headers, rawBody }) {
       const now = clock()
       const size = typeof rawBody === 'string' ? Buffer.byteLength(rawBody) : rawBody?.length ?? 0
-      if (size > cfg.receiver.maxBodyBytes) { await count('rejected_too_large'); return { status: 413, body: { error: 'payload_too_large' } } }
+      if (size > cfg.receiver.maxBodyBytes) { return { status: 413, body: { error: 'payload_too_large' } } }
       const sig = verifySignature(secret, rawBody ?? '', hdr(headers, 'x-hub-signature-256'))
-      if (!sig.ok) { await count('rejected_signature'); return { status: 401, body: { error: sig.reason } } }
+      if (!sig.ok) { return { status: 401, body: { error: sig.reason } } }
       const event = hdr(headers, 'x-github-event')
       const deliveryId = hdr(headers, 'x-github-delivery')
       if (!event || !deliveryId || !/^[0-9a-zA-Z-]{8,64}$/.test(deliveryId)) return { status: 400, body: { error: 'missing_event_or_delivery_id' } }
