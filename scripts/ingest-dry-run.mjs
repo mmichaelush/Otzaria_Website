@@ -91,7 +91,9 @@ const mutations = ops.reduce((s, o) => s + opWriteCount(o), 0)
 const prCount = toAdd.filter((t) => t.kind === 'pr').length
 const prEnrichment = 0 // שדות ה-PR נמדדים בפועל (GraphQL) וכלולים ב-opWriteCount; אין עוד הערכה
 const coverage = await buildCoverageReport({ store, cfg, projectsCfg, now })
-for (const row of coverage.repos) row.alreadyOnBoard = counters.onBoardByRepo[row.repo] ?? 0 // מידע בלבד: פריטים שכבר ב-#2 (לא מקטין את הפער מול GitHub)
+// הפער הגולמי כולל פריטים שכבר ב-#2 (לא מתוכננים מחדש). הפער הלא-מוסבר = גולמי פחות אלה; ערך שאינו 0 הוא סחף חי בין הקריאות או פריט שדולג.
+for (const row of coverage.repos) { row.alreadyOnBoard = counters.onBoardByRepo[row.repo] ?? 0; row.gapUnexplained = row.gap == null ? null : row.gap - row.alreadyOnBoard }
+coverage.gaps = coverage.repos.filter((r) => r.status === 'covered' && r.gapUnexplained).map((r) => ({ repo: r.repo, gap: r.gap, alreadyOnBoard: r.alreadyOnBoard, unexplained: r.gapUnexplained, openOnGithub: r.openOnGithub }))
 const prRecords = (await store.listItems('pullRequests')).filter((r) => r.state === 'open')
 const dist = (f) => prRecords.reduce((a, r) => { const k = f(r) ?? '(לא נכתב)'; a[k] = (a[k] ?? 0) + 1; return a }, {})
 const prSignals = { openPrs: prRecords.length, withSignals: prRecords.filter((r) => r.signalsAt).length, ci: dist((r) => r.fields?.ci?.optionName), review: dist((r) => r.fields?.review?.optionName), conflicts: dist((r) => r.fields?.conflicts?.optionName), waiting: dist((r) => r.fields?.waiting?.optionName), mergeReady: prRecords.filter((r) => r.signals?.mergeReady).length, mergeabilityPending: prRecords.filter((r) => r.signals?.mergeabilityPending).length, draft: prRecords.filter((r) => r.draft).length, hiddenAutomated: prRecords.filter((r) => r.hidden).length }
