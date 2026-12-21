@@ -1,6 +1,9 @@
 // MongoDB אמיתי (mongod בתהליך נפרד, standalone כמו בייצור) לבדיקות האחסון של שירות הקליטה.
 // בלי בינארי: null (הבדיקות לא מוגדרות, ובסיכום הן לא "עוברות" בשקט); REQUIRE_MONGODB_TESTS=1 הופך זאת לשגיאה.
-import { MongoClient } from 'mongodb'
+import mongoose from 'mongoose'
+
+// הדרייבר מגיע דרך mongoose (תלות ישירה), לא כתלות עקיפה של `mongodb`.
+const { MongoClient } = mongoose.mongo
 
 export async function startRealMongo() {
   let server

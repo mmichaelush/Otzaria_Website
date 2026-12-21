@@ -1,6 +1,6 @@
 # שירות הקליטה המרכזי (issues ו-PRs ← שני הלוחות)
 
-קוד בלבד. **לא פרוס, לא מחובר לשום route, ולא נוצרה אפליקציה.** מקור התכנון: `50-PROJECT-CONFIGURATION.md` §15 במאגר הביקורת. GitHub נשאר מקור האמת; השירות כותב **רק ל-Projects** (לא לתוויות, הערות או issues).
+קוד בלבד. **לא פרוס, ולא נוצרה אפליקציה.** ה-routes (`/api/ingest/webhook`, `/api/ingest/control`, `/api/cron/ingest-sync`) קיימים אך **כבויים כברירת מחדל (404)** עד `OTZ_INGEST_ROUTE_ENABLED=true`. מקור התכנון: `50-PROJECT-CONFIGURATION.md` §15 במאגר הביקורת. GitHub נשאר מקור האמת; השירות כותב **רק ל-Projects** (לא לתוויות, הערות או issues).
 
 ## מבנה
 
@@ -22,6 +22,7 @@
 | `appAuth.js` | JWT של ה-App, טוקן התקנה עם מטמון, ו-transports (REST, שאילתות, writer) בטוקן התקנה. מוזרק; לא מחובר |
 | `testWorld.js` | GitHub מדומה (REST + GraphQL) לבדיקות בלבד |
 | `service.js` | הרכבה: `receiveWebhook`, `processInbox`, `sweep`, `reconcile`, `drain`, `health` |
+| `flags.js`, `serverDeps.js`, `runner.js`, `liveRegistry.js` | חיבור לאתר: מתג routes, הרכבה מהסביבה מול Mongo של האתר (`composeIngestService`), משימות הקרון, registry חי (שאילתה בלבד, מטמון 5 דקות) |
 | `../../../scripts/ingest-dry-run.mjs` | CLI קריאה בלבד מול הארגון החי (REST ב-GET בלבד, GraphQL כשאילתה בלבד); מפיק גם דוח כיסוי |
 | `../../../scripts/ingest-app-manifest.mjs` | מדפיס את מניפסט ה-App (לא יוצר דבר) |
 
@@ -48,10 +49,12 @@
 
 ## הרכבה בפריסה (אחרי אישור owner)
 
-1. route אחד: `export async function POST(req){ const raw = Buffer.from(await req.arrayBuffer()); const r = await service.receiveWebhook({ headers: req.headers, rawBody: raw }); return Response.json(r.body, { status: r.status }) }`.
-2. תהליך/קרון: `processInbox` כל דקה, `reconcile({mode:'incremental'})` כל 15 דקות, `'hourly'` כל שעה, `'nightly'` פעם ביום, `drain` ברצף.
-3. `getRegistry` = `buildRegistry(cfg, live)` מ-GraphQL חי (קריאה); `registry.problems` לא ריק = אין כתיבה.
+1. **routes (נכתבו, כבויים):** `POST /api/ingest/webhook` (חתימת HMAC, בלי סשן), `GET|POST /api/cron/ingest-sync?task=...` (`CRON_SECRET`), `GET|POST /api/ingest/control` (מנהל בלבד: מצב, ומתג kill/resume באחסון). כולם מחזירים 404 לפני סשן/סוד/גוף/מסד כל עוד `OTZ_INGEST_ROUTE_ENABLED` אינו `true`/`1`. כשל בהרכבה (סוד חסר, מסד) = 503/500 גנרי בלי פרטים.
+2. **קרון חיצוני** (כמו שאר `/api/cron/*`, פטור משער השבת): `task=tick` כל דקה (processInbox + drain), `incremental` כל 15 דקות, `hourly` כל שעה, `nightly` פעם ביום. המשימות אידמפוטנטיות: הרצה חופפת לא כותבת פעמיים (תיבה/תור/מסירות נתבעים באחסון עם lease). webhook בשבת נחסם בשער השבת של `src/proxy.js` (הנתיב אינו פטור בכוונה); ה-reconcile (פטור) משלים.
+3. **מה נדרש בסביבה:** webhook בלבד: `OTZ_INGEST_WEBHOOK_SECRET`. קריאה מ-GitHub: בנוסף `OTZ_INGEST_APP_ID` / `_INSTALLATION_ID` / `_APP_PRIVATE_KEY` (חלקי = שגיאה). כתיבה (`writer` + registry חי מ-GraphQL, מטמון 5 דקות; `registry.problems` לא ריק = אין כתיבה): רק עם `OTZ_INGEST_ENABLED=true` **וגם** `OTZ_INGEST_DRY_RUN=false`.
 4. לפחות שבוע dry-run (`would_write` ביומן, השוואה מול `scripts/ingest-dry-run.mjs`) לפני `OTZ_INGEST_DRY_RUN=false`; אחר כך הפעלה מדורגת (6 מאגרים, 14, כולם) עם `OTZ_INGEST_REPOS_ALLOW`.
+
+**אומת מול mongod אמיתי** (`store.contract.test.mjs`, `store.mongo.multiprocess.int.test.mjs`, `serverDeps.int.test.mjs`; בלי בינארי הם אינם מוגדרים, ו-`REQUIRE_MONGODB_TESTS=1` הופך זאת לשגיאה): חוזה האחסון, 6 תהליכים במקביל על מסירה/תיבה/תור/הכנסת פריט, והזרימה webhook חתום ← תיבה ← עיבוד ב-dry-run ← kill switch. הבדיקה מול Mongo אמיתי חשפה מרוץ ב-`enqueueOp` (אותה פעולה נתבעה פעם בכל תהליך); תוקן.
 
 ## לאימות לפני הפעלה (לא אומת בלי כתיבה)
 
@@ -61,4 +64,4 @@
 - `check_suite` / `workflow_run` של PR מ-fork מגיעים בלי מערך `pull_requests` (מגבלת GitHub): הם מתעלמים, והרענון השעתי משלים.
 - שדות `המתנה` (תאריך) ו`איסויים` נכתבים; `תלויות` בין PRs אינו נגזר אוטומטית (טקסט ידני).
 - ארכוב פריטים סגורים אחרי 90 יום: מתועד בלבד; `archiveProjectV2Item` אינו ב-ALLOWED_MUTATIONS.
-- ה-route באתר ותהליך ההרצה התקופתית עדיין לא נכתבו (דורשים אישור פריסה). התקנה: `docs/project-sync/INSTALL.he.md`.
+- ה-routes והקרון נכתבו אך לא נפרסו ולא הופעלו; webhook אמיתי, App אמיתי וכתיבה ל-GitHub לא נבדקו. התקנה: `docs/project-sync/INSTALL.he.md`.

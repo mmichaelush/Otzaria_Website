@@ -1,6 +1,6 @@
 # חבילת התקנה: GitHub App "Otzaria Project Sync"
 
-מסמך לבעלים (owner) של הארגון. **שום דבר כאן לא בוצע:** לא נוצרה אפליקציה, לא הותקנה, ואין route מחובר באתר. הקוד נמצא ב-`src/lib/ingest` (ראו README שם). כל כתיבה כבויה כברירת מחדל (dry-run).
+מסמך לבעלים (owner) של הארגון. **שום דבר כאן לא בוצע:** לא נוצרה אפליקציה, לא הותקנה, וה-routes באתר (נכתבו) כבויים כברירת מחדל. הקוד נמצא ב-`src/lib/ingest` (ראו README שם). כל כתיבה כבויה כברירת מחדל (dry-run).
 
 ## מה האפליקציה עושה ומה לא
 
@@ -36,7 +36,7 @@
 4. **התקנה על המאגרים המורשים:**
    - פיילוט: **Only select repositories**: `otzaria`, `otzaria-library`, `Otzaria_Website`, `OtzariaLinker`.
    - אחרי שבוע dry-run נקי: **All repositories**, כדי שמאגר חדש יתגלה (`repository.created` / `installation_repositories`). ההכללה בפועל נקבעת בנפרד במדיניות המאגרים (`OTZ_INGEST_REPO_POLICY`, `OTZ_INGEST_REPOS_ALLOW/DENY`), ולכן "All" אינו אומר "הכל נקלט".
-5. **חיבור באתר** (PR נפרד, אחרי אישור): route אחד `POST /api/ingest/webhook` שקורא `service.receiveWebhook({ headers, rawBody })` עם הגוף הגולמי, ותהליך שקורא ל-`processInbox` (כל דקה), `reconcile({mode:'incremental'})` (15 דקות), `'hourly'` (שעה), `'nightly'` (יום), ו-`drain`. הדוגמה המדויקת: README של `src/lib/ingest`.
+5. **חיבור באתר:** הקוד כבר ב-PR #393 וכבוי עד `OTZ_INGEST_ROUTE_ENABLED=true`: `POST /api/ingest/webhook` (כתובת ה-webhook של ה-App), ו-`/api/cron/ingest-sync?task=tick|incremental|hourly|nightly` לקרון חיצוני עם `CRON_SECRET` (tick כל דקה, incremental כל 15 דקות, hourly כל שעה, nightly פעם ביום). בקרה: `/api/ingest/control` (מנהל). פירוט: README של `src/lib/ingest`.
 6. **שבוע dry-run:** `OTZ_INGEST_ENABLED` לא מוגדר או `OTZ_INGEST_DRY_RUN` אינו `false`. ביומן ה-audit מופיע `would_write`. לבדוק יומית: `service.health()` (התראות, תור, כשלי סריקה) ו-`service.coverage()` (פער 0 בכל מאגר שנסרק).
 7. **הפעלה מדורגת:** להעלות את Projects ל-write (Settings ← Permissions: האפליקציה מבקשת אישור מחדש), להפעיל את ה-webhook (Active), ולהגדיר `OTZ_INGEST_ENABLED=true` וגם `OTZ_INGEST_DRY_RUN=false`, קודם עם `OTZ_INGEST_REPOS_ALLOW` של 6 מאגרים, אחר כך 14, אחר כך כולם. לפני כן: גיבוי חי של הלוחות וה-M-steps של 50 §11.
 

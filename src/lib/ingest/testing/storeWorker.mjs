@@ -1,11 +1,11 @@
 // תהליך עבודה לבדיקת מקביליות מול Mongo אמיתי: node storeWorker.mjs <uri> <dbName> <scenario> <startAtMs> <json-args>
 // כל התהליכים ממתינים לאותו startAt ורצים בו-זמנית. הפלט: שורת JSON אחת ב-stdout.
-import { MongoClient } from 'mongodb'
+import mongoose from 'mongoose'
 import { createMongoStore } from '../store.mongo.js'
 
 const [uri, dbName, scenario, startAt, rawArgs] = process.argv.slice(2)
 const args = JSON.parse(rawArgs || '{}')
-const client = await MongoClient.connect(uri)
+const client = await mongoose.mongo.MongoClient.connect(uri)
 const store = createMongoStore(client.db(dbName))
 const LEASE = 600_000
 const op = (opKey) => ({ opKey, supersedeKey: `s:${opKey}`, type: 'add_item', project: 'issues', content: { nodeId: 'I_x' }, fields: { status: { optionName: 'x' } }, reason: 't' })
