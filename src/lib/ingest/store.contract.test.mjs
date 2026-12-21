@@ -4,7 +4,16 @@ import { createMemoryStore } from './store.memory.js'
 import { createMongoStore } from './store.mongo.js'
 import { createFakeMongoDb } from './fakeMongo.js'
 
+import { startRealMongo } from './testing/realMongo.js'
+
 const impls = { memory: () => createMemoryStore(), mongo: () => createMongoStore(createFakeMongoDb()) }
+// אותה סוויטת חוזה מול mongod אמיתי (דרייבר אמיתי: אינדקסים, תנאי עדכון ו-findOneAndUpdate). בלי בינארי היא אינה מוגדרת.
+const real = await startRealMongo()
+if (real) {
+  let n = 0
+  impls['mongo-real'] = () => createMongoStore(real.db(`contract${n++}`))
+  test.after(() => real.stop())
+}
 const T0 = 1_800_000_000_000
 const op = (opKey, supersedeKey, fields = { status: { optionName: 'x' } }) => ({ opKey, supersedeKey, type: 'add_item', project: 'issues', content: { nodeId: 'I_kwDOabc' }, fields, reason: 't' })
 

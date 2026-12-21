@@ -101,17 +101,28 @@ export function createMongoStore(db, { prefix = 'ingest_' } = {}) {
     async putCursor(name, value, now) { await c.cursors.replaceOne({ _id: name }, { _id: name, value, updatedAt: now }, { upsert: true }) },
 
     async enqueueOp(op, now) {
-      const same = await c.ops.findOne({ _id: op.opKey })
-      if (same?.status === 'pending' || same?.status === 'in_progress') return { status: 'duplicate' }
-      if (same?.status === 'dead') return { status: 'dead_letter_exists' }
-      const pending = await c.ops.findOne({ status: 'pending', supersedeKey: op.supersedeKey })
-      if (pending && pending._id !== op.opKey) {
-        const r = await c.ops.updateOne({ _id: pending._id, status: 'pending' }, { $set: { fields: { ...pending.fields, ...op.fields }, reason: op.reason } })
-        if (r.matchedCount === 1) return { status: 'merged' }
+      // אטומי בין תהליכים: אין "בדוק ואז כתוב" על אותו opKey. הכנסה חדשה = insertOne (ייחודיות _id), תכנון מחדש של פעולה
+      // שהושלמה = replaceOne מותנה ב-status:'done'. מי שהפסיד במרוץ קורא את המצב מחדש (pending/in_progress = duplicate).
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const same = await c.ops.findOne({ _id: op.opKey })
+        if (same?.status === 'pending' || same?.status === 'in_progress') return { status: 'duplicate' }
+        if (same?.status === 'dead') return { status: 'dead_letter_exists' }
+        if (!same) {
+          // מיזוג לפי supersedeKey רק לפעולה חדשה (לא ל-opKey קיים), כמו בגרסה בזיכרון
+          const pending = await c.ops.findOne({ status: 'pending', supersedeKey: op.supersedeKey })
+          if (pending && pending._id !== op.opKey) {
+            const r = await c.ops.updateOne({ _id: pending._id, status: 'pending' }, { $set: { fields: { ...pending.fields, ...op.fields }, reason: op.reason } })
+            if (r.matchedCount === 1) return { status: 'merged' }
+          }
+        }
+        const doc = { ...op, _id: op.opKey, seq: await nextSeq('opSeq'), status: 'pending', retryAt: 0, attempts: 0, stepsDone: [], createdAt: now }
+        if (!same) {
+          try { await c.ops.insertOne(doc); return { status: 'enqueued' } } catch (e) { if (!isDup(e)) throw e }
+        } else if ((await c.ops.replaceOne({ _id: op.opKey, status: 'done' }, doc)).matchedCount === 1) {
+          return { status: 'enqueued' }
+        }
       }
-      const seq = await nextSeq('opSeq')
-      await c.ops.replaceOne({ _id: op.opKey }, { ...op, _id: op.opKey, seq, status: 'pending', retryAt: 0, attempts: 0, stepsDone: [], createdAt: now }, { upsert: true })
-      return { status: 'enqueued' }
+      return { status: 'duplicate' }
     },
     async claimOp(now, leaseMs) {
       return docOf(await c.ops.findOneAndUpdate(dueFilter(now), { $set: { status: 'in_progress', leaseUntil: now + leaseMs }, $inc: { attempts: 1 } }, { sort: { seq: 1 }, returnDocument: 'after' }))
