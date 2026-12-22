@@ -1,0 +1,49 @@
+name: Issues follow-up full suite (temporary, fork only)
+on:
+  push:
+    branches: [ci/issues-followup-full]
+permissions:
+  contents: read
+jobs:
+  node:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: { CI: 'true', MONGOMS_VERSION: '7.0.24' }
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7.0.0
+        with: { node-version: '24', cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: |
+          set -o pipefail
+          npm run -s test:node -- --test-concurrency=2 --test-reporter=tap > node.tap; code=$?
+          grep -E '^# (tests|pass|fail|cancelled|skipped)' node.tap
+          grep -E '^\s*not ok' node.tap | grep -v SKIP || true
+          echo '--- skipped'; grep -E '# SKIP' node.tap | cut -c1-200 | head -40 || true
+          echo '--- new tests'; grep -E 'ok .*(שלושה דיווחים בניקויים|ההעברה המתקנת|המחזיקים האחרונים|ריצה אחרת הקדימה|שכבר נתקעה|נשאר זר|בטיפולי|mineCount|לפי שם)' node.tap || true
+          exit $code
+        shell: bash --noprofile --norc {0}
+  vitest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { shard: [1, 2, 3] } }
+    env: { CI: 'true', MONGOMS_VERSION: '7.0.24' }
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7.0.0
+        with: { node-version: '24', cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: npx vitest run --shard=${{ matrix.shard }}/3
+  lint-types:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7.0.0
+        with: { node-version: '24', cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit
+      - run: npx eslint src
