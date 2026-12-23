@@ -204,6 +204,25 @@ test('removed from the board and added back by a person: the tombstone is lifted
   assert.equal(await store.getTombstone('issues', i.node_id, NOW), null)
 })
 
+test('review requested / removed, workflow_run and check_suite: each marks exactly its PR for a refresh', async () => {
+  const r = repo('otzaria')
+  const events = [
+    ['pull_request', (p) => ({ action: 'review_requested', pull_request: p, repository: r, sender: user('bob') })],
+    ['pull_request', (p) => ({ action: 'review_request_removed', pull_request: p, repository: r, sender: user('bob') })],
+    ['workflow_run', (p) => ({ action: 'completed', workflow_run: { pull_requests: [{ number: p.number }] }, repository: r, sender: user('x', 'Bot') })],
+    ['check_suite', (p) => ({ action: 'completed', check_suite: { pull_requests: [{ number: p.number }] }, repository: r, sender: user('x', 'Bot') })],
+  ]
+  for (const [event, build] of events) {
+    const { store, send } = setup()
+    const p = pull(r, 2); const other = pull(r, 3)
+    await send('pull_request', prEvent(r, 'opened', p)); await send('pull_request', prEvent(r, 'opened', other))
+    const payload = build(p)
+    await send(event, payload)
+    const stale = (await store.listItems('pullRequests')).filter((x) => x.signalsStale).map((x) => x.number)
+    assert.deepEqual(stale, [2], `${event}.${payload.action}`)
+  }
+})
+
 test('every subscribed event of the App manifest has a handler, and every handled event is subscribed or automatic', () => {
   const automatic = ['installation', 'installation_repositories'] // נשלחים לכל App בלי הרשמה; אי אפשר להירשם אליהם במניפסט
   assert.deepEqual([...APP_MANIFEST.events, ...automatic].sort(), Object.keys(SUPPORTED_EVENTS).sort())

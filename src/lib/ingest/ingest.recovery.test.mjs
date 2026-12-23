@@ -132,3 +132,14 @@ for (const [name, mkStore] of [['memory', () => createMemoryStore()], ['mongo', 
     assert.ok((await d.store.listAudit({ limit: 1000 })).length > 0)
   })
 }
+
+test('first intake in batches: only the allowlisted repository is written; widening the list adds the next one on the following incremental, without repeating the first', async () => {
+  const store = createMemoryStore()
+  const only = await settled({ store, cfg: liveCfg({ OTZ_INGEST_REPOS_ALLOW: 'beta' }) })
+  const repoOf = async () => [...new Set((await store.listOps()).map((o) => o.content.repoNodeId))].sort()
+  assert.deepEqual(await repoOf(), [only.b.node_id])
+  const svc = createIngestService({ store, cfg: liveCfg({ OTZ_INGEST_REPOS_ALLOW: 'beta,alpha' }), projectsCfg: splitCfg(), secret: SECRET, github: only.github, clock: () => NOW + HOUR })
+  await runIngestTask(svc, 'incremental')
+  assert.deepEqual([...new Set((await only.pending()).map((o) => o.content.repoNodeId))], [only.a.node_id])
+  assert.equal((await store.listOps()).length, 4)
+})
