@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createIngestService } from './service.js'
+import { alertTexts, detailRows, gapRows, headlineNumbers, runRows, syncState } from '../adminBoardSync/boardSyncTerms.js'
 import { createMemoryStore } from './store.memory.js'
 import { createGithubReader, assertReadOnlyTransport } from './githubRead.js'
 import { runIngestTask } from './runner.js'
@@ -86,4 +87,15 @@ test('health in dry-run: planned items count as missing from the board', async (
   await runIngestTask(svc, 'nightly')
   const h = await svc.health()
   assert.deepEqual([h.items.issues.missing, h.items.pullRequests.missing, h.mode], [3, 1, 'dry-run'])
+})
+
+test('health: the admin screen can render the real answer of the service, before and after a run', async () => {
+  const { svc } = await setup()
+  const text = (h) => JSON.stringify([syncState(h), alertTexts(h.alerts), headlineNumbers(h), gapRows(h), detailRows(h), runRows(h)])
+  const before = text(await svc.health())
+  assert.match(before, /עוד לא נמדד/)
+  await svc.reconcile({ mode: 'nightly' })
+  const after = text(await svc.health())
+  assert.doesNotMatch(before + after, /undefined|NaN|null/)
+  assert.doesNotMatch(gapRows(await svc.health())[0].issues, /עוד לא/)
 })
