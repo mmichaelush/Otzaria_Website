@@ -5,6 +5,9 @@
  * op = add_item | set_fields. צעדים: `add` (addProjectV2ItemById; אידמפוטנטי: על פריט שכבר בלוח מחזיר אותו), ואז `field:<key>`
  * לכל שדה. קריסה באמצע: הלידה (lease) פוקעת, ה-op נתפס שוב, וממשיך מהצעד הראשון שלא בוצע. כתיבה של ערך זהה בטוחה.
  *
+ * פריט שכבר היה בלוח לפני הקליטה (הוספה ידנית, זריעה קודמת): ערכי Status / תחום / ממתין שיש לו נשמרים ואינם נדרסים בערך
+ * ההתחלתי. הם נקראים באותה מוטציה של ההוספה, ולכן ההגנה חלה על כל המסלולים (webhook, sweep, reconcile) בלי בקשה נוספת.
+ *
  * ניתוב ללא ערבוב: projectId/fieldId/optionId נפתרים מה-registry של `op.project` בלבד, ו-assertOwnedBy מוודא שהמזהה שייך
  * ללוח הזה. סוג תוכן ↔ סוג מזהה נבדק (issue מול PR). registry עם problems = סירוב לכתוב.
  */
@@ -14,6 +17,8 @@ import { mutateItem } from './itemState.js'
 import { backoffMs, breakerFailure, breakerStatus, breakerSuccess, classifyError } from './rateLimit.js'
 
 const MAX_INLINE_WAIT_MS = 5000
+/** שדות שאדם קובע: לא נדרסים בהוספה. הסטטוס של PR נגזר מ-GitHub (טיוטה / בסקירה / מוזג) ולכן אינו כאן. */
+const KEEP_EXISTING = Object.freeze({ issue: ['status', 'area', 'waiting'], pr: ['area'] })
 
 export const stepsFor = (op) => [...(op.type === 'add_item' ? ['add'] : []), ...Object.keys(op.fields).map((k) => `field:${k}`)]
 
@@ -115,9 +120,13 @@ async function runOp({ op, store, cfg, projectsCfg, writer, registry, clock, sle
     try {
       const projectId = registry.assertOwnedBy(op.project, 'project', registry.projectId(op.project))
       if (step === 'add') {
-        const r = await writer.addItem({ projectId, contentId: contentIdOf(op) })
+        const fields = projectByKey(projectsCfg, op.project).fields
+        const keep = KEEP_EXISTING[op.content.kind]
+        const r = await writer.addItem({ projectId, contentId: contentIdOf(op), readFields: keep.map((key) => ({ key, name: fields[key].name })) })
+        const existing = Object.fromEntries(Object.entries(r.existing ?? {}).filter(([key]) => keep.includes(key)))
         itemId = assertIdKind('item', r.itemId, 'itemId')
-        await persistItemId(store, op, itemId)
+        await persistItemId(store, op, itemId, existing)
+        for (const key of Object.keys(existing)) if (op.fields[key]) { done.add(`field:${key}`); await store.markOpStep(op.opKey, `field:${key}`) }
       } else {
         if (!itemId) { // הפריט נוסף שלא דרכנו: addProjectV2ItemById מחזיר את הקיים
           const r = await writer.addItem({ projectId, contentId: contentIdOf(op) })
@@ -152,6 +161,7 @@ async function runOp({ op, store, cfg, projectsCfg, writer, registry, clock, sle
   return 'continue'
 }
 
-async function persistItemId(store, op, itemId) {
-  await mutateItem(store, op.project, op.content.nodeId, (rec) => (rec ? { ...rec, projectItemId: itemId } : null))
+async function persistItemId(store, op, itemId, existing = {}) {
+  const kept = Object.fromEntries(Object.entries(existing).map(([key, optionName]) => [key, { optionName }]))
+  await mutateItem(store, op.project, op.content.nodeId, (rec) => (rec ? { ...rec, projectItemId: itemId, fields: { ...(rec.fields ?? {}), ...kept }, ...(kept.status ? { statusBy: 'human' } : {}) } : null))
 }

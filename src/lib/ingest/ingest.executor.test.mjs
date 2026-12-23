@@ -274,3 +274,40 @@ test('queued add cannot restore content removed before drain', async () => {
   assert.equal(writer.calls.length, 0)
   assert.equal((await store.getItem('issues', item.nodeId)).phase, 'removed_by_human')
 })
+
+test('an item already on the board keeps the Status / תחום / ממתין it has: the first intake only fills what is missing', async () => {
+  const { registry, cfg: pcfg } = registryFor(); const cfg = liveCfg()
+  const store = createMemoryStore(); const c = mkClock()
+  const i = rn('issue', issue(repo('otzaria'), 1)); const p = rn('pr', pull(repo('otzaria'), 2)); const fresh = rn('issue', issue(repo('otzaria'), 3))
+  await enqueueItems(store, cfg, pcfg, [i, p, fresh])
+  const onBoard = { [i.nodeId]: { status: 'בעבודה', area: 'אתר' }, [p.nodeId]: { status: 'בעבודה' } }
+  const asked = []; const sets = []
+  let n = 0
+  const writer = {
+    async addItem({ contentId, readFields }) { asked.push(readFields); return { itemId: `PVTI_e${++n}`, existing: onBoard[contentId] ?? {} } },
+    async setFieldValue({ fieldId, itemId }) { sets.push(`${itemId}:${fieldId}`); return {} },
+  }
+  const rep = await run({ store, cfg, projectsCfg: pcfg, writer, getRegistry: async () => registry, ...c })
+  assert.equal(rep.opsDone, 3)
+  assert.deepEqual(asked[0].map((f) => f.key), ['status', 'area', 'waiting'])
+  assert.deepEqual(asked[1].map((f) => f.key), ['area'], 'the Status of a PR is derived from GitHub, so the service owns it')
+  const has = (item, project, key) => sets.includes(`${item}:${registry.fieldId(project, key)}`)
+  assert.equal(has('PVTI_e1', 'issues', 'status'), false, 'a status somebody set is not reset to triage')
+  assert.equal(has('PVTI_e1', 'issues', 'source'), true)
+  assert.equal(has('PVTI_e2', 'pullRequests', 'status'), true)
+  assert.equal(has('PVTI_e3', 'issues', 'status'), true)
+  const rec = await store.getItem('issues', i.nodeId)
+  assert.deepEqual([rec.phase, rec.statusBy, rec.fields.status.optionName, rec.fields.area.optionName], ['added', 'human', 'בעבודה', 'אתר'])
+  assert.equal((await store.getItem('issues', fresh.nodeId)).statusBy, 'ingest')
+})
+
+test('github writer: addItem reads the current values in the same mutation (no extra request), names travel as variables', async () => {
+  const sent = []
+  const gql = async (q, v) => { sent.push([q, v]); return { addProjectV2ItemById: { item: { id: 'PVTI_new1', f0: { name: 'בעבודה' }, f1: null } } } }
+  const w = createGithubWriter({ graphql: gql, cfg: liveCfg() })
+  const r = await w.addItem({ projectId: 'PVT_x1', contentId: 'I_abc', readFields: [{ key: 'status', name: 'Status' }, { key: 'area', name: 'תחום"){id}' }] })
+  assert.deepEqual(r, { itemId: 'PVTI_new1', existing: { status: 'בעבודה' } })
+  assert.equal(sent.length, 1)
+  assert.deepEqual(sent[0][1], { p: 'PVT_x1', c: 'I_abc', n0: 'Status', n1: 'תחום"){id}' })
+  assert.ok(!sent[0][0].includes('תחום'))
+})

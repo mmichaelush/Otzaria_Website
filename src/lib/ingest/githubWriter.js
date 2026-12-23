@@ -1,5 +1,5 @@
 /**
- * כותב ל-Projects דרך GraphQL. ממשק (writer): addItem({projectId, contentId}) -> {itemId};
+ * כותב ל-Projects דרך GraphQL. ממשק (writer): addItem({projectId, contentId, readFields?}) -> {itemId, existing?};
  * setFieldValue({projectId, itemId, fieldId, value}) -> {}. ה-transport (`graphql(query, variables)`) מסופק על ידי הפריסה
  * (טוקן התקנה של ה-GitHub App); כאן אין טוקנים, ואין חיבור לשום דבר שרץ היום.
  *
@@ -11,7 +11,11 @@ import { assertIdKind } from '../projects/projectConfig.js'
 
 export const ALLOWED_MUTATIONS = Object.freeze(['addProjectV2ItemById', 'updateProjectV2ItemFieldValue'])
 
-const ADD = `mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}`
+/** הוספה + קריאת הערכים הקיימים באותה בקשה: addProjectV2ItemById על פריט שכבר בלוח מחזיר אותו עם ערכיו. שמות השדות עוברים כמשתנים. */
+const addMutation = (n) => {
+  const idx = Array.from({ length: n }, (_, i) => i)
+  return `mutation($p:ID!,$c:ID!${idx.map((i) => `,$n${i}:String!`).join('')}){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id${idx.map((i) => ` f${i}:fieldValueByName(name:$n${i}){... on ProjectV2ItemFieldSingleSelectValue{name}}`).join('')}}}}`
+}
 const SET = `mutation($p:ID!,$i:ID!,$f:ID!,$v:ProjectV2FieldValue!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:$v}){projectV2Item{id}}}`
 
 export function assertAllowedMutation(query) {
@@ -27,11 +31,14 @@ export function createGithubWriter({ graphql, cfg }) {
   }
   const run = async (query, variables) => { assertAllowedMutation(query); guard(); return graphql(query, variables) }
   return {
-    async addItem({ projectId, contentId }) {
+    async addItem({ projectId, contentId, readFields = [] }) {
       assertIdKind('project', projectId, 'projectId')
       assertIdKind(/^PR_/.test(contentId) ? 'pullRequest' : 'issue', contentId, 'contentId')
-      const data = await run(ADD, { p: projectId, c: contentId })
-      return { itemId: assertIdKind('item', data.addProjectV2ItemById.item.id, 'itemId') }
+      const data = await run(addMutation(readFields.length), { p: projectId, c: contentId, ...Object.fromEntries(readFields.map((f, i) => [`n${i}`, f.name])) })
+      const { item } = data.addProjectV2ItemById
+      const itemId = assertIdKind('item', item.id, 'itemId')
+      if (!readFields.length) return { itemId }
+      return { itemId, existing: Object.fromEntries(readFields.map((f, i) => [f.key, item[`f${i}`]?.name]).filter(([, v]) => v)) }
     },
     async setFieldValue({ projectId, itemId, fieldId, value }) {
       assertIdKind('project', projectId, 'projectId'); assertIdKind('item', itemId, 'itemId'); assertIdKind('field', fieldId, 'fieldId')
