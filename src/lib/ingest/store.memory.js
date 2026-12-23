@@ -17,7 +17,7 @@ import { reservationDecision } from './writeReservation.js'
  *                    ackOp(opKey, now), nackOp(opKey, {now, retryAt, error, failures}), releaseOp(opKey, {retryAt}), deadLetterOp(opKey, error, now), listOps({status}), countOps(status)
  *  יומן כתיבות:      recordWrite({at, projectKey, itemNodeId}), countWrites(since), lastWriteAt(), countItemWrites(nodeId, since), purgeWrites(before)
  *  מצב כללי:         getState(name), putState(name, value)  (מפסק מעגל, kill)
- *  ביקורת:           appendAudit(entry), listAudit({limit})
+ *  ביקורת:           appendAudit(entry), listAudit({limit}), purgeAudit(before)
  */
 
 const clone = (v) => (v == null ? v : structuredClone(v))
@@ -160,6 +160,7 @@ export function createMemoryStore() {
     async putState(name, value) { state.set(name, clone(value)) },
 
     async appendAudit(entry) { audit.push({ ...clone(entry), seq: ++auditSeq }) },
+    async purgeAudit(before) { let n = 0; for (let i = audit.length - 1; i >= 0; i--) if (audit[i].at < before) { audit.splice(i, 1); n++ } return n },
     async listAudit({ limit = 100 } = {}) { return audit.slice(-limit).map(clone) },
   }
 }

@@ -6,7 +6,7 @@ import { reservationDecision } from './writeReservation.js'
  * עקרונות: `_id` הוא המפתח הטבעי בכל אוסף (nodeId, מזהה מסירה, opKey...) ולכן ייחודיות נאכפת על ידי Mongo ולא על ידי
  * קוד. מעברי מצב במסירות ובתור הם עדכונים מותנים (compare-and-set), לא קריאה-ואז-כתיבה. אין שימוש ב-doc.save().
  * אינדקסים נוספים (ensureIndexes): ingest_items {repoNodeId, number}, ingest_ops {status, retryAt, seq},
- * ingest_writes {at}, ingest_deliveries {expiresAt} (TTL לא נדרש: purgeDeliveries מופעל מהשירות).
+ * ingest_writes {at}, ingest_deliveries {expiresAt}, ingest_audit {at}, {seq} (TTL לא נדרש: purge* מופעלים מהמשימה הלילית).
  */
 
 const DUP = 11000
@@ -31,6 +31,8 @@ export function createMongoStore(db, { prefix = 'ingest_' } = {}) {
       await c.writes.createIndex({ at: 1 })
       await c.writes.createIndex({ itemNodeId: 1, at: 1 })
       await c.deliveries.createIndex({ expiresAt: 1 })
+      await c.audit.createIndex({ at: 1 })
+      await c.audit.createIndex({ seq: -1 })
       await c.lineage.createIndex({ fromNodeId: 1 })
       await c.lineage.createIndex({ toNodeId: 1 })
     },
@@ -165,6 +167,7 @@ export function createMongoStore(db, { prefix = 'ingest_' } = {}) {
     async putState(name, value) { await c.state.replaceOne({ _id: `s:${name}` }, { _id: `s:${name}`, value }, { upsert: true }) },
 
     async appendAudit(entry) { await c.audit.insertOne({ ...entry, seq: await nextSeq('auditSeq') }) },
+    async purgeAudit(before) { return (await c.audit.deleteMany({ at: { $lt: before } })).deletedCount ?? 0 },
     async listAudit({ limit = 100 } = {}) { return (await c.audit.find({}).sort({ seq: -1 }).limit(limit).toArray()).reverse() },
   }
 }

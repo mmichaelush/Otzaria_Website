@@ -19,6 +19,8 @@ export function fakeTransport(world) {
       if (path.startsWith('/orgs/Otzaria/repos')) return respond(path, world.repos)
       if ((m = /^\/repositories\/(\d+)/.exec(path))) { const r = world.gone?.[m[1]]; return r ?? { status: 404, headers: {}, body: { message: 'Not Found' } } }
       if ((m = /^\/repos\/Otzaria\/([^/]+)\/(issues|pulls)\/(\d+)$/.exec(path))) {
+        const moved = m[2] === 'issues' ? world.moved?.[`${m[1]}/${m[3]}`] : null // issue שהועבר: הלקוח עוקב אחרי ההפניה ומקבל את החדש
+        if (moved) return { status: 200, headers: {}, body: moved }
         const it = (world.items[m[1]] ?? []).find((x) => x.number === Number(m[3]) && (m[2] === 'pulls') === Boolean(x.base))
         return it ? { status: 200, headers: {}, body: it } : { status: 404, headers: {}, body: null }
       }

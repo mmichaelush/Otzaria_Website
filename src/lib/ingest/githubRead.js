@@ -203,7 +203,10 @@ export function createGithubReader(transport, { quotaFraction = 0.2, gql = null,
       if ([301, 404, 410].includes(r.status)) return null
       if (r.status !== 200 || !r.body) throw new GithubReadError('BAD_RESPONSE', `status ${r.status}`, { status: r.status })
       if (kind === 'issue' && isPullRequestIssue(r.body)) return null
-      return normalizeItem(kind, r.body, kind === 'pr' ? r.body.base?.repo : repoRawFromRec(repoRec))
+      const item = normalizeItem(kind, r.body, kind === 'pr' ? r.body.base?.repo : repoRawFromRec(repoRec))
+      // issue שהועבר: GitHub מפנה את הכתובת הישנה ל-issue החדש (מזהה אחר, מאגר אחר). movedTo = שם המאגר החדש.
+      const at = kind === 'issue' ? /\/repos\/([^/]+\/[^/]+)$/.exec(r.body.repository_url ?? '')?.[1] : null
+      return at && at.toLowerCase() !== repoRec.fullName.toLowerCase() ? { ...item, movedTo: at } : item
     },
 
     /** האם יש transport של שאילתות לשדות ה-PR (CI, סקירה, התנגשויות). */

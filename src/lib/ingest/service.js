@@ -15,6 +15,9 @@ import { buildCoverageReport } from './coverage.js'
 import { createOpSink, evaluateAlerts, listScanFailures, reconcileIncremental, reconcileOpenSets, seedReconcileCursors, sweep } from './sync.js'
 import { isEventDisabled } from './config.js'
 
+/** שמירה: יומן הכתיבות נדרש ליממה מתגלגלת בלבד; יומן הביקורת גדל בכל רענון שעתי ולכן מוגבל. מזהי מסירה פגים לפי expiresAt (7 ימים). */
+const RETENTION = Object.freeze({ writesMs: 2 * 24 * 3600 * 1000, auditMs: 30 * 24 * 3600 * 1000 })
+
 const hdr = (headers, name) => {
   if (!headers) return undefined
   if (typeof headers.get === 'function') return headers.get(name) ?? undefined
@@ -115,6 +118,9 @@ export function createIngestService({ store, cfg, projectsCfg, secret, github = 
       if (mode === 'nightly') {
         const s = await sweep({ ...base, force: true })
         await seedReconcileCursors({ store, now: ctx.now })
+        await store.purgeDeliveries(ctx.now)
+        await store.purgeWrites(ctx.now - RETENTION.writesMs)
+        await store.purgeAudit(ctx.now - RETENTION.auditMs)
         return { sweep: s, ...(await reconcileOpenSets({ ...base, skipDiscovery: true })) }
       }
       throw new Error(`unknown reconcile mode ${mode}`)

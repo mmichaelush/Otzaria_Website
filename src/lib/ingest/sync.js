@@ -7,7 +7,8 @@
  */
 import { projectForKind } from '../projects/projectConfig.js'
 import { audit } from './audit.js'
-import { ingestItem } from './events.js'
+import { handleTransfer, ingestItem } from './events.js'
+import { displayKey } from './items.js'
 import { reconcileRegistry, repoChangeAlerts, repoDecision } from './repos.js'
 
 const DAY = 24 * 3600 * 1000
@@ -263,7 +264,8 @@ export async function reconcileOpenSets(d) {
   const pendingKeys = new Set([...(await store.listOps({ status: 'pending' })), ...(await store.listOps({ status: 'in_progress' }))].map((o) => o.supersedeKey))
   const tracked = (await Promise.all(['issues', 'pullRequests'].map((k) => store.listItems(k)))).flat()
   const trackedById = new Map(tracked.map((t) => [`${t.projectKey}:${t.nodeId}`, t]))
-  for (const repo of await store.listRepos()) {
+  const repos = await store.listRepos()
+  for (const repo of repos) {
     if (!repoDecision(repo, cfg).include) continue
     const live = new Map()
     try {
@@ -295,7 +297,13 @@ export async function reconcileOpenSets(d) {
       for (const rec of tracked.filter((t) => t.repoNodeId === repo.nodeId && t.state === 'open' && !live.has(t.nodeId) && ['added', 'queued', 'planned'].includes(t.phase) && !t.transferredTo)) {
         rep.stale += 1
         const item = await github.getItem(repo, rec.kind, rec.number)
+        const newRepo = item?.movedTo ? repos.find((r) => r.fullName.toLowerCase() === item.movedTo.toLowerCase()) : null
         if (item && item.nodeId === rec.nodeId) await ingestItem(item, ctx, { repoRec: repo, source: 'reconcile:stale' })
+        else if (newRepo) { // הועבר, וה-webhook אבד: אותו טיפול כמו באירוע (קשר ישן←חדש והעתקת Status/תחום/ממתין)
+          const { movedTo: _m, ...moved } = item
+          const newItem = { ...moved, repoNodeId: newRepo.nodeId, repoFullName: newRepo.fullName, repoPrivate: newRepo.private, key: displayKey(newRepo.fullName, item.number) }
+          await handleTransfer({ item: { nodeId: rec.nodeId, key: rec.key }, transfer: { newItem, newRepo } }, ctx)
+        }
         else await store.putItem({ ...rec, phase: (await store.getLineageFrom(rec.nodeId)).length ? rec.phase : 'deleted', transferredTo: (await store.getLineageFrom(rec.nodeId))[0]?.toNodeId ?? rec.transferredTo ?? null }, { expectV: rec.v })
       }
     } catch (e) {

@@ -179,7 +179,7 @@ export async function applyEnvelope(env, ctx) {
 
   if (env.event === 'issues' || env.event === 'pull_request') {
     const repoRec = await ensureRepo(ctx, env.repo)
-    if (env.action === 'transferred') return handleTransfer(env, ctx, repoRec)
+    if (env.action === 'transferred') return handleTransfer(env, ctx)
     if (env.action === 'deleted') {
       const projectKey = projectForKind(ctx.projectsCfg, env.item.kind).key
       const rec = await mutateItem(store, projectKey, env.item.nodeId, (cur) => (cur ? { ...cur, phase: 'deleted' } : null))
@@ -298,7 +298,8 @@ async function refreshPrs(env, ctx) {
   return { outcome: 'applied', reason: 'refresh', refreshed, stale, untracked }
 }
 
-async function handleTransfer(env, ctx, _oldRepo) {
+/** env = { item: {nodeId, key}, transfer: {newItem, newRepo} }: מ-webhook, או מ-reconcile שגילה העברה שה-webhook שלה אבד. */
+export async function handleTransfer(env, ctx) {
   const { store, now } = ctx
   const { newItem, newRepo } = env.transfer
   const oldProject = projectForKind(ctx.projectsCfg, 'issue').key
