@@ -2,9 +2,14 @@
  * webhook → מעטפה מצומצמת (reduceWebhook, טהור) → החלה על המצב (applyEnvelope). וגם ingestItem, הלב המשותף ל-webhook,
  * ל-sweep ול-reconcile: פריט אחד → החלטה → רשומה + פעולות.
  *
- * אירועים נתמכים: issues (opened, reopened, transferred, closed, deleted), pull_request (opened, reopened, closed,
- * ready_for_review, converted_to_draft), repository (created, renamed, archived, unarchived, deleted, transferred,
- * privatized, publicized), installation_repositories (added, removed), projects_v2_item (deleted = מצבה: אדם הסיר פריט מהלוח).
+ * אירועים נתמכים: issues (opened, reopened, transferred, closed, deleted, edited, תוויות, הקצאה), pull_request (opened, reopened,
+ * closed, ready_for_review, converted_to_draft, תוויות, הקצאה), repository (created, renamed, archived, unarchived, deleted,
+ * transferred, privatized, publicized), installation (created, deleted, suspend, unsuspend, new_permissions_accepted),
+ * installation_repositories (added, removed), projects_v2_item (deleted = מצבה: אדם הסיר פריט מהלוח; created = אדם החזיר אותו;
+ * edited = אדם קבע Status / תחום / ממתין, ונזכור את זה ולא נדרוס).
+ * תווית משפיעה על שדה "מקור" ועל רשימת התוויות המוחרגות. הקצאה ועריכה אינן כותבות דבר (הלוח מציג אותן בעצמו); הן עוברות באותו
+ * נתיב כדי שפריט שאירוע ה-opened שלו אבד ייקלט.
+ * repository.transferred נשלח רק לבעלים החדש: יציאה מהארגון מתגלה בגילוי המאגרים (discoverRepos), לא כאן.
  * אירועי רענון (pull_request: synchronize/review_requested/review_request_removed/edited, pull_request_review, check_suite,
  * workflow_run) לא משנים זהות או מצב: הם מרעננים את שדות ה-PR (CI, סקירה, התנגשויות, ממתין). אם אין reader, הרשומה מסומנת
  * signalsStale והרענון השעתי (reconcileOpenSets) משלים. check_suite/workflow_run של PR מ-fork מגיעים בלי מערך pull_requests
@@ -17,21 +22,27 @@ import { projectForKind } from '../projects/projectConfig.js'
 import { audit } from './audit.js'
 import { mutateItem } from './itemState.js'
 import { normalizeItem, normalizeRepo } from './items.js'
+import { installationPermissionProblems } from './permissions.js'
 import { makeOp, planItem } from './planner.js'
 import { applyRepositoryEvent } from './repos.js'
 
 export const SUPPORTED_EVENTS = Object.freeze({
-  issues: ['opened', 'reopened', 'transferred', 'closed', 'deleted'],
-  pull_request: ['opened', 'reopened', 'closed', 'ready_for_review', 'converted_to_draft', 'synchronize', 'review_requested', 'review_request_removed', 'edited'],
+  issues: ['opened', 'reopened', 'transferred', 'closed', 'deleted', 'edited', 'labeled', 'unlabeled', 'assigned', 'unassigned'],
+  pull_request: ['opened', 'reopened', 'closed', 'ready_for_review', 'converted_to_draft', 'synchronize', 'review_requested', 'review_request_removed', 'edited', 'labeled', 'unlabeled', 'assigned', 'unassigned'],
   pull_request_review: ['submitted', 'dismissed', 'edited'],
   check_suite: ['completed'],
   workflow_run: ['completed'],
   repository: ['created', 'renamed', 'archived', 'unarchived', 'deleted', 'transferred', 'privatized', 'publicized'],
+  installation: ['created', 'deleted', 'suspend', 'unsuspend', 'new_permissions_accepted'],
   installation_repositories: ['added', 'removed'],
-  projects_v2_item: ['deleted'],
+  projects_v2_item: ['deleted', 'created', 'edited'],
 })
+/** שדות שאדם קובע בלוח והשירות זוכר. ב-PR השדה "ממתין" נגזר מהאותות של GitHub ולכן נשאר של השירות. */
+const HUMAN_FIELDS = Object.freeze({ issue: ['status', 'area', 'waiting'], pr: ['status', 'area'] })
 const DAY = 24 * 3600 * 1000
 const REFRESH_PR_ACTIONS = new Set(['synchronize', 'review_requested', 'review_request_removed', 'edited'])
+
+const shortRepos = (xs) => (xs ?? []).map((r) => ({ nodeId: r.node_id, id: r.id ?? null, name: r.name, fullName: r.full_name, private: Boolean(r.private) }))
 
 /** @returns {object} מעטפה, או {ignored:true, reason}, או {invalid:true, reason} */
 export function reduceWebhook(event, payload) {
@@ -71,12 +82,23 @@ export function reduceWebhook(event, payload) {
       env.repo = normalizeRepo(payload.repository)
       env.changes = payload.changes ?? {}
     } else if (event === 'installation_repositories') {
-      const list = (xs) => (xs ?? []).map((r) => ({ nodeId: r.node_id, id: r.id ?? null, name: r.name, fullName: r.full_name, private: Boolean(r.private) }))
-      env.reposAdded = list(payload.repositories_added)
-      env.reposRemoved = list(payload.repositories_removed)
+      env.reposAdded = shortRepos(payload.repositories_added)
+      env.reposRemoved = shortRepos(payload.repositories_removed)
+    } else if (event === 'installation') {
+      const i = payload.installation
+      env.installation = { account: i.account?.login ?? null, permissions: { ...(i.permissions ?? {}) }, repositorySelection: i.repository_selection ?? null }
+      env.reposAdded = action === 'created' ? shortRepos(payload.repositories) : []
+      env.reposRemoved = []
     } else if (event === 'projects_v2_item') {
+      // כל כתיבה שלנו מחזירה אירוע created/edited מהבוט של ה-App: נדחה כאן, לפני התיבה.
+      if (action !== 'deleted' && sender?.type === 'Bot') return { ignored: true, reason: 'board_edit_by_bot' }
       const p = payload.projects_v2_item ?? {}
       env.projectItem = { itemNodeId: p.node_id ?? null, projectNodeId: p.project_node_id ?? null, contentNodeId: p.content_node_id ?? null, contentType: p.content_type ?? null }
+      if (action === 'edited') {
+        const c = payload.changes?.field_value
+        if (c?.field_type !== 'single_select') return { ignored: true, reason: 'board_field_not_tracked' }
+        env.fieldChange = { fieldNodeId: c.field_node_id ?? null, fieldName: c.field_name ?? null, known: c.to !== undefined, optionName: c.to?.name ?? null }
+      }
     }
   } catch (e) { return { invalid: true, reason: String(e.message).slice(0, 200) } }
   return env
@@ -140,6 +162,15 @@ function copyIntoTracked({ plan, tracked, item, copyFields, projectsCfg }) {
   return { action: ops.length ? 'update' : 'noop', reason: 'transfer_copy', ops, record }
 }
 
+/** מאגרים שהותקנה עליהם האפליקציה: רישום מאגר חדש, או החזרת מאגר שסומן לא נגיש. */
+async function registerInstalledRepos(list, { store, now }) {
+  for (const r of list) {
+    const cur = await store.getRepo(r.nodeId)
+    if (!cur) await store.putRepo({ nodeId: r.nodeId, id: r.id, name: r.name, fullName: r.fullName, previousNames: [], private: r.private, fork: false, archived: false, state: 'active', reason: null, firstSeenAt: now, lastSeenAt: now, missingRuns: 0, missingSince: null, needsSweep: true })
+    else if (cur.state === 'inaccessible') await store.putRepo({ ...cur, state: cur.archived ? 'archived' : 'active', reason: null, needsSweep: true })
+  }
+}
+
 export async function applyEnvelope(env, ctx) {
   const { store, cfg, now } = ctx
   const out = (outcome, reason, extra = {}) => ({ outcome, reason, ...extra })
@@ -178,12 +209,18 @@ export async function applyEnvelope(env, ctx) {
     return out('applied', change?.type ?? 'no_change', { change, alert })
   }
 
+  if (env.event === 'installation') {
+    if (String(env.installation.account ?? '').toLowerCase() !== cfg.org.toLowerCase()) return out('ignored', 'foreign_installation')
+    const status = env.action === 'deleted' ? 'deleted' : env.action === 'suspend' ? 'suspended' : 'active'
+    // השעיה או הסרה אינן "מאגרים שנעלמו": לא משנים רישום ופריטים, רק מתריעים. החזרה מושלמת ב-reconcile.
+    await store.putState('installation', { status, at: now, repositorySelection: env.installation.repositorySelection, permissionProblems: status === 'active' ? installationPermissionProblems(env.installation.permissions, { needWrite: cfg.writesAllowed }) : [] })
+    await registerInstalledRepos(env.reposAdded, ctx)
+    await audit(store, now, { event: 'installation', decision: status, action: env.action, added: env.reposAdded.length })
+    return out('applied', `installation_${status}`)
+  }
+
   if (env.event === 'installation_repositories') {
-    for (const r of env.reposAdded) {
-      const cur = await store.getRepo(r.nodeId)
-      if (!cur) await store.putRepo({ nodeId: r.nodeId, id: r.id, name: r.name, fullName: r.fullName, previousNames: [], private: r.private, fork: false, archived: false, state: 'active', reason: null, firstSeenAt: now, lastSeenAt: now, missingRuns: 0, missingSince: null, needsSweep: true })
-      else if (cur.state === 'inaccessible') await store.putRepo({ ...cur, state: cur.archived ? 'archived' : 'active', reason: null, needsSweep: true })
-    }
+    await registerInstalledRepos(env.reposAdded, ctx)
     for (const r of env.reposRemoved) {
       const cur = await store.getRepo(r.nodeId)
       if (cur) await store.putRepo({ ...cur, state: 'inaccessible', reason: 'installation_removed' })
@@ -202,13 +239,38 @@ export async function applyEnvelope(env, ctx) {
     const tracked = await store.getItem(projectKey, contentNodeId)
     const projectId = project.id ?? (ctx.getRegistry ? (await ctx.getRegistry()).projectId(projectKey) : null)
     if (projectId ? env.projectItem.projectNodeId !== projectId : !itemNodeId || tracked?.projectItemId !== itemNodeId) return out('ignored', 'project_id_mismatch')
+    if (env.action === 'created') { // אדם החזיר פריט שהוסר: מבטלים את המצבה. מזהה הפריט בלוח חדש, והלוח כבר אומת לפי projectId.
+      if (!projectId || tracked?.phase !== 'removed_by_human') return out('ignored', 'not_removed_before')
+      await store.putTombstone(projectKey, contentNodeId, { until: now, by: null, at: now })
+      await mutateItem(store, projectKey, contentNodeId, (cur) => (cur ? { ...cur, phase: 'added', projectItemId: itemNodeId } : null))
+      await audit(store, now, { event: 'item', decision: 'tombstone_lifted', nodeId: contentNodeId })
+      return out('applied', 'tombstone_lifted')
+    }
     if (tracked && tracked.projectItemId && itemNodeId && tracked.projectItemId !== itemNodeId) return out('ignored', 'item_id_mismatch')
+    if (env.action === 'edited') return rememberBoardEdit({ env, ctx, kind, project, tracked, out })
     await store.putTombstone(projectKey, contentNodeId, { until: now + cfg.policy.tombstoneDays * DAY, by: env.sender?.login ?? null, at: now })
     if (tracked) await mutateItem(store, projectKey, contentNodeId, (cur) => (cur ? { ...cur, phase: 'removed_by_human' } : null))
     await audit(store, now, { event: 'item', decision: 'tombstone', nodeId: contentNodeId, actorKind: env.sender?.type === 'Bot' ? 'automation' : 'human' })
     return out('applied', 'tombstone')
   }
   return out('ignored', 'unsupported')
+}
+
+/** אדם שינה שדה בלוח: שומרים את הערך ברשומה (Status גם מסומן statusBy=human), כדי שפתיחה מחדש לא תדרוס אותו והעברת issue תעתיק אותו. */
+async function rememberBoardEdit({ env, ctx, kind, project, tracked, out }) {
+  const { store, now } = ctx
+  if (!tracked) return out('ignored', 'not_tracked')
+  const c = env.fieldChange
+  const key = HUMAN_FIELDS[kind].find((k) => project.fields[k]?.name === c.fieldName)
+  if (!key) return out('ignored', 'board_field_not_tracked')
+  await mutateItem(store, project.key, tracked.nodeId, (cur) => {
+    if (!cur) return null
+    const fields = { ...(cur.fields ?? {}) }
+    if (c.known) { if (c.optionName) fields[key] = { optionName: c.optionName }; else delete fields[key] }
+    return { ...cur, fields, ...(key === 'status' ? { statusBy: 'human' } : {}) }
+  })
+  await audit(store, now, { event: 'item', decision: 'board_edit_by_human', nodeId: tracked.nodeId, field: key })
+  return out('applied', 'board_edit_by_human')
 }
 
 /**

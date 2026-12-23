@@ -86,6 +86,7 @@ export function makeOp({ type, project, item, fields, reason }) {
   }
 }
 
+const stateChangedOf = (tracked, item) => tracked.state !== item.state || tracked.merged !== item.merged
 const sameField = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 
 /**
@@ -132,10 +133,11 @@ export function planItem({ item, tracked, repoRec, projectsCfg, cfg, now, tombst
   const want = desiredFields(item, repoRec, cfg, enrichment)
   const have = tracked.fields ?? {}
   const delta = {}
-  const humanStatus = tracked.statusBy === 'human'
+  // סטטוס שאדם קבע נשמר, חוץ מעובדה: PR שמוזג או נסגר מסומן כך (לסטטוס של PR אין משמעות אחרי סגירה).
+  const humanStatus = tracked.statusBy === 'human' && !(item.kind === 'pr' && item.state === 'closed' && stateChangedOf(tracked, item))
   const reopened = tracked.state === 'closed' && item.state === 'open'
   const draftChanged = item.kind === 'pr' && tracked.draft !== item.draft
-  const stateChanged = tracked.state !== item.state || tracked.merged !== item.merged
+  const stateChanged = stateChangedOf(tracked, item)
   if (want.status && !humanStatus && (reopened || draftChanged || stateChanged || !have.status) && !sameField(want.status, have.status)) delta.status = want.status
   if (want.source && !sameField(want.source, have.source)) delta.source = want.source
   for (const k of ['ci', 'review', 'conflicts', 'waiting', 'linkedIssues', 'author', 'area']) if (want[k] && !sameField(want[k], have[k]) && (k !== 'area' || !have.area)) delta[k] = want[k]
@@ -143,7 +145,7 @@ export function planItem({ item, tracked, repoRec, projectsCfg, cfg, now, tombst
   if (delta.waiting) delta.waitingSince = { date: dateOf(now) }
   const record = {
     ...tracked, ...signalsRecord(enrichment, now, tracked), hidden: item.source === 'automation' && automatedPolicyFor(cfg.repoPolicy, repoRec).hideInViews, state: item.state, merged: item.merged, draft: item.draft, source: item.source, lastEventAt: Math.max(tracked.lastEventAt ?? 0, ts),
-    fields: { ...have, ...delta },
+    key: item.key, statusBy: delta.status ? 'ingest' : tracked.statusBy, fields: { ...have, ...delta },
   }
   if (!Object.keys(delta).length) return { action: 'noop', reason: 'unchanged', ops: [], record }
   const type = onBoard && tracked.phase === 'added' ? 'set_fields' : 'add_item'

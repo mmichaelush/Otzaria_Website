@@ -309,8 +309,10 @@ export async function reconcileOpenSets(d) {
 }
 
 /** התראות לפי §15.10: diff גדול, מכסה נמוכה, תור ישן. טהור. */
-export function evaluateAlerts({ report = {}, cfg, quota = null, oldestPendingAgeMs = 0, scanFailures = [], deadOps = 0, deadInbox = 0 }) {
+export function evaluateAlerts({ report = {}, cfg, quota = null, oldestPendingAgeMs = 0, scanFailures = [], deadOps = 0, deadInbox = 0, installation = null }) {
   const alerts = []
+  if (installation && installation.status !== 'active') alerts.push({ code: 'installation_inactive', he: installation.status === 'deleted' ? 'ה-App הוסר מהארגון: אין קליטה ואין כתיבה' : 'התקנת ה-App מושעית: אין קליטה ואין כתיבה', since: installation.at })
+  if (installation?.permissionProblems?.length) alerts.push({ code: 'installation_permissions', he: 'הרשאות ה-App אינן תואמות את המינימום המוגדר', problems: installation.permissionProblems })
   for (const f of scanFailures) if (f.attempts >= cfg.scanRetry.alertAttempts) alerts.push({ code: 'repo_scan_failing', repo: f.repo, attempts: f.attempts, he: `סריקת המאגר ${f.repo} נכשלת ${f.attempts} פעמים ברצף (${f.error})` })
   if (deadOps > 0) alerts.push({ code: 'dead_ops', he: `${deadOps} פעולות כתיבה בתור המתים`, count: deadOps })
   if (deadInbox > 0) alerts.push({ code: 'dead_webhooks', he: `${deadInbox} אירועי webhook בתור המתים`, count: deadInbox })

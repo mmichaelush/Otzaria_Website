@@ -36,6 +36,26 @@ export function validateAppPermissions(declared) {
   return { ok: problems.length === 0, problems }
 }
 
+/**
+ * בעיות בהרשאות שניתנו בפועל להתקנה (`installation.permissions` ב-webhook: מפה שטוחה, הרשאות ארגון עם הקידומת organization_):
+ * הרשאה עודפת או גבוהה מהמינימום, והרשאה חסרה. Projects: write נדרש רק כשהכתיבה פעילה; בשלב הבדיקה read מספיק.
+ */
+export function installationPermissionProblems(granted, { needWrite = false } = {}) {
+  const declared = { repository: {}, organization: {} }
+  for (const [k, level] of Object.entries(granted ?? {})) {
+    if (!level) continue
+    const org = k.startsWith('organization_')
+    declared[org ? 'organization' : 'repository'][org ? k.slice('organization_'.length) : k] = level
+  }
+  const { problems } = validateAppPermissions(declared)
+  for (const t of PERMISSION_TIERS) {
+    const need = needWrite ? t.live : t.dryRun
+    const level = declared[t.scope][t.perm]
+    if ((RANK[level] ?? 0) < RANK[need]) problems.push({ code: 'permission_missing', scope: t.scope, perm: t.perm, level: level ?? null, need })
+  }
+  return problems
+}
+
 /** ההרשאה האפקטיבית לצפייה במאגר: חיתוך. מאגר שהמשתמש לא רואה לא נחשף גם אם לאפליקציה יש גישה אליו. */
 export function effectiveRepoAccess(userRepoNodeIds, appRepoNodeIds) {
   const app = new Set(appRepoNodeIds)

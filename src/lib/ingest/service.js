@@ -130,6 +130,7 @@ export function createIngestService({ store, cfg, projectsCfg, secret, github = 
 
     async health() {
       const now = clock()
+      const installation = await store.getState('installation')
       const pending = await store.listOps({ status: 'pending' })
       const oldest = pending.reduce((m, o) => Math.min(m, o.createdAt ?? now), now)
       return {
@@ -140,7 +141,8 @@ export function createIngestService({ store, cfg, projectsCfg, secret, github = 
         metrics: (await store.getState('metrics')) ?? {},
         breaker: await store.getState('breaker'),
         quota: github?.rate ?? null,
-        alerts: evaluateAlerts({ report: {}, cfg, quota: github?.rate ?? null, oldestPendingAgeMs: now - oldest, scanFailures: await listScanFailures(store), deadOps: await store.countOps('dead'), deadInbox: (await store.listInbox({ status: 'dead' })).length }),
+        installation,
+        alerts: evaluateAlerts({ report: {}, cfg, installation, quota: github?.rate ?? null, oldestPendingAgeMs: now - oldest, scanFailures: await listScanFailures(store), deadOps: await store.countOps('dead'), deadInbox: (await store.listInbox({ status: 'dead' })).length }),
       }
     },
   }
