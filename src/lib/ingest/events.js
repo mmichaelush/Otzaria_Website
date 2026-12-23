@@ -312,4 +312,3 @@ export async function handleTransfer(env, ctx) {
   await audit(ctx.store, now, { event: 'transfer', decision: plan.action, from: env.item.key, to: newItem.key, oldWasTracked: Boolean(oldRec) })
   return { outcome: 'applied', reason: 'transferred', action: plan.action, ops: plan.ops.length }
 }
-
