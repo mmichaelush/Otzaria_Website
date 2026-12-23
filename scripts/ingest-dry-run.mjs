@@ -80,9 +80,10 @@ const report = await sweep({ store, github, cfg, projectsCfg, now, sink, maxRequ
 const repos = await store.listRepos()
 const repoByNode = new Map(repos.map((r) => [r.nodeId, r]))
 const ops = sink.planned
+const hiddenIds = new Set((await Promise.all(['issues', 'pullRequests'].map((k) => store.listItems(k)))).flat().filter((r) => r.hidden).map((r) => r.nodeId))
 const toAdd = ops.filter((o) => o.type === 'add_item').map((o) => {
   const r = repoByNode.get(o.content.repoNodeId)
-  return { key: o.content.key, kind: o.content.kind, project: o.project, url: `https://github.com/${r.fullName}/${o.content.kind === 'pr' ? 'pull' : 'issues'}/${o.content.number}`, source: o.fields.source.optionName, status: o.fields.status?.optionName ?? null, private: r.private, fork: r.fork }
+  return { key: o.content.key, kind: o.content.kind, project: o.project, url: `https://github.com/${r.fullName}/${o.content.kind === 'pr' ? 'pull' : 'issues'}/${o.content.number}`, source: o.fields.source.optionName, status: o.fields.status?.optionName ?? null, private: r.private, fork: r.fork, hidden: hiddenIds.has(o.content.nodeId) }
 })
 const by = (xs, f) => xs.reduce((a, x) => { const k = f(x); a[k] = (a[k] ?? 0) + 1; return a }, {})
 const perRepo = {}
@@ -122,6 +123,7 @@ const out = {
     openItems: toAdd.filter((t) => t.status !== 'מוזג' && t.status !== 'נסגר' && t.status !== null).length,
     closedRecent: toAdd.filter((t) => t.status === 'מוזג' || t.status === 'נסגר' || t.status === null).length,
     bySource: by(toAdd, (t) => t.source),
+    hiddenInViews: { issues: toAdd.filter((t) => t.kind === 'issue' && t.hidden).length, prs: toAdd.filter((t) => t.kind === 'pr' && t.hidden).length },
     byProject: by(toAdd, (t) => t.project),
     perRepo,
     prSignals,

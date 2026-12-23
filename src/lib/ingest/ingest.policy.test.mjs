@@ -34,6 +34,12 @@ test('config: kill switch, event disable, limits clamped to GitHub hard limits, 
   assert.equal(HARD_LIMITS.writesPerHour, 500)
 })
 
+test('config: no label is excluded by default (auto-report is ingested); OTZ_INGEST_EXCLUDE_LABELS still excludes', () => {
+  assert.deepEqual([...loadIngestConfig({}).excludeLabels], [])
+  assert.deepEqual([...loadIngestConfig({ OTZ_INGEST_EXCLUDE_LABELS: '' }).excludeLabels], [])
+  assert.deepEqual([...loadIngestConfig({ OTZ_INGEST_EXCLUDE_LABELS: 'Auto-Report, wontfix' }).excludeLabels], ['auto-report', 'wontfix'])
+})
+
 test('source: human / automation / agent / unknown', () => {
   assert.equal(classifySource({ author: { login: 'alice', type: 'User' } }).key, 'human')
   assert.equal(classifySource({ author: { login: 'dependabot[bot]', type: 'Bot' } }).key, 'automation')
@@ -43,6 +49,29 @@ test('source: human / automation / agent / unknown', () => {
   assert.equal(classifySource({ author: null }).key, 'unknown')
   assert.equal(classifySource({ author: { login: 'ghost', type: 'User' } }).key, 'unknown')
   assert.equal(classifySource({ author: { login: 'otzaria-bot[bot]', type: 'Bot' }, labels: ['from-app'] }).key, 'human', 'relayed user report')
+})
+
+test('source: an auto-report is automation whoever posted it (bot, relay, a person\'s token, deleted account, agent text in the log), so `-מקור:אוטומציה` hides it', () => {
+  const labels = ['from-app', 'crash', 'platform:windows', 'auto-report'] // issueLabels() של app-reports לדיווח אוטומטי
+  for (const x of [
+    { author: { login: 'otzaria-bot[bot]', type: 'Bot' }, labels },
+    { author: { login: 'some-maintainer', type: 'User' }, labels },
+    { author: null, labels: ['Auto-Report'] },
+    { author: { login: 'some-maintainer', type: 'User' }, labels, body: 'log: Created by Cursor' },
+  ]) assert.equal(classifySource(x).key, 'automation', JSON.stringify(x))
+  assert.equal(classifySource({ author: { login: 'some-maintainer', type: 'User' }, labels: ['from-app', 'crash'] }).key, 'human', 'a report a person sent is still human')
+})
+
+test('intake: auto-report is ingested by default as מקור=אוטומציה and flagged hidden; the exclude list still blocks it', () => {
+  const r = repo('otzaria')
+  const rep = mk('issue', issue(r, 8, { labels: [{ name: 'from-app' }, { name: 'auto-report' }] }))
+  const p = planItem({ ...ctx(), item: rep })
+  assert.equal(p.action, 'add')
+  assert.equal(p.ops[0].project, 'issues')
+  assert.equal(p.ops[0].fields.source.optionName, 'אוטומציה')
+  assert.equal(p.record.hidden, true)
+  const off = planItem({ ...ctx({ cfg: dryCfg({ OTZ_INGEST_EXCLUDE_LABELS: 'auto-report' }) }), item: rep })
+  assert.deepEqual([off.action, off.reason], ['skip', 'excluded_label:auto-report'])
 })
 
 test('items: identity is the node id; PR from an external fork is cross-repository; no title or body is kept', () => {
@@ -161,9 +190,9 @@ test('intake: closed items - automation skipped, human inside window ingested, o
   assert.equal(p.ops[0].fields.status.optionName, 'מוזג')
   const old = mk('issue', issue(r, 7, { state: 'closed', closed_at: iso(-60), updated_at: iso(-60) }))
   assert.equal(planItem({ ...ctx(), item: old }).reason, 'closed_outside_window')
-  const rep = mk('issue', issue(r, 8, { labels: [{ name: 'auto-report' }] }))
-  assert.equal(planItem({ ...ctx(), item: rep }).reason, 'excluded_label:auto-report')
-  assert.equal(planItem({ ...ctx({ cfg: dryCfg({ OTZ_INGEST_EXCLUDE_LABELS: '' }) }), item: rep }).action, 'add')
+  const rep = mk('issue', issue(r, 8, { labels: [{ name: 'wontfix' }] }))
+  assert.equal(planItem({ ...ctx({ cfg: dryCfg({ OTZ_INGEST_EXCLUDE_LABELS: 'wontfix' }) }), item: rep }).reason, 'excluded_label:wontfix')
+  assert.equal(planItem({ ...ctx(), item: rep }).action, 'add')
   assert.equal(planItem({ ...ctx(), item: mk('issue', issue(r, 9)), tombstone: { until: NOW + 1 } }).reason, 'removed_by_human')
   assert.equal(intakeDecision(mk('issue', issue(r, 10)), rec('otzaria', { state: 'archived', archived: true }), { cfg: dryCfg(), now: NOW }).reason, 'repo_archived')
 })

@@ -73,7 +73,7 @@ export function renderCoverageMarkdown(r) {
   L.push(`# דוח כיסוי קליטה (${r.mode}) — ${r.generatedAt}`, '')
   L.push(`מאגרים: ${r.totals.repos} · נסרקו: ${r.totals.covered} · ממתינים: ${r.totals.pending} · נכשלו: ${r.totals.failed} · מוחרגים: ${r.totals.excluded}`)
   L.push(`פריטים פתוחים שנקלטו: איסויים ${r.totals.tracked.issues.open}, PRs ${r.totals.tracked.pullRequests.open} · סגורים: איסויים ${r.totals.tracked.issues.closed}, PRs ${r.totals.tracked.pullRequests.closed}`)
-  L.push(`מקור: ${Object.entries(r.totals.bySource).map(([k, v]) => `${k} ${v}`).join(', ') || '—'} · PRs אוטומטיים מוסתרים בתצוגות: ${r.totals.hiddenAutomated} · מועמדים למיזוג (לא על CI בלבד): ${r.totals.mergeReady}`, '')
+  L.push(`מקור: ${Object.entries(r.totals.bySource).map(([k, v]) => `${k} ${v}`).join(', ') || '—'} · פריטים אוטומטיים (כולל auto-report) שהתצוגות אמורות להסתיר (-מקור:אוטומציה): ${r.totals.hiddenAutomated} · מועמדים למיזוג (לא על CI בלבד): ${r.totals.mergeReady}`, '')
   L.push('| מאגר | מצב | פתוחים ב-GitHub | איסויים (פתוח/סגור) | PRs (פתוח/סגור) | דולגו | פער |', '|---|---|---|---|---|---|---|')
   for (const x of r.repos) {
     const st = x.status === 'excluded' ? `מוחרג: ${x.reason}` : x.status === 'failed' ? `נכשל (${x.failure.attempts}x)` : x.status === 'covered' ? 'נסרק' : 'ממתין'

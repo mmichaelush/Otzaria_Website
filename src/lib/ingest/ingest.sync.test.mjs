@@ -118,15 +118,16 @@ test('sweep (open items only by default): all accessible repos, forks included l
   assert.equal(rep.partial, false)
   const planned = sink.planned
   const byProject = (p) => planned.filter((o) => o.project === p).length
-  // otzaria: 5 open issues (closed issue 9 is not backfilled: initial ingest = open items only); auto-report excluded; PRs 6,7,8 open
+  // otzaria: 5 open issues (closed issue 9 is not backfilled: initial ingest = open items only) + auto-report issue 10 (ingested, source = automation); PRs 6,7,8 open
   // flutter_x (fork): 1 PR; forkactive (fork): 1 PR + 1 issue; secret: 1 issue + 1 PR
-  assert.equal(byProject('issues'), 5 + 1 + 1)
+  assert.equal(byProject('issues'), 5 + 1 + 1 + 1)
   assert.equal(byProject('pullRequests'), 3 + 1 + 1 + 1)
-  assert.deepEqual(rep.skipped, { 'excluded_label:auto-report': 1 })
+  assert.deepEqual(rep.skipped, {})
   assert.ok(!planned.some((o) => o.content.key === 'otzaria#11' || o.content.key === 'otzaria#9'), 'closed items are not backfilled by default')
   const prOps = planned.filter((o) => o.content.repoNodeId === d.github && false)
   void prOps
   const src = Object.fromEntries(planned.filter((o) => o.content.key.startsWith('otzaria#')).map((o) => [o.content.key, o.fields.source.optionName]))
+  assert.equal(src['otzaria#10'], 'אוטומציה', 'auto-report lands as automation, so the views can hide it')
   assert.equal(src['otzaria#6'], 'אדם'); assert.equal(src['otzaria#7'], 'אוטומציה'); assert.equal(src['otzaria#8'], 'סוכן')
   assert.ok(!JSON.stringify(await d.store.listItems('issues')).includes('title'))
   assert.ok(planned.some((o) => o.content.key === 'flutter_x#1'), 'an idle fork is covered too')

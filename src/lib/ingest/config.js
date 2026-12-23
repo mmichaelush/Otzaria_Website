@@ -86,8 +86,8 @@ export function loadIngestConfig(env = process.env, { org = 'Otzaria' } = {}) {
   const writesPerHour = intEnv(env, 'OTZ_INGEST_WRITES_PER_HOUR', DEFAULTS.writesPerHour, { max: HARD_LIMITS.writesPerHour })
   const writesPerMinute = intEnv(env, 'OTZ_INGEST_WRITES_PER_MINUTE', DEFAULTS.writesPerMinute, { max: HARD_LIMITS.writesPerMinute })
   const spacingMs = intEnv(env, 'OTZ_INGEST_SPACING_MS', DEFAULTS.spacingMs, { min: HARD_LIMITS.minSpacingMs, max: 600000 })
-  const exclude = env.OTZ_INGEST_EXCLUDE_LABELS
-  const excludeLabels = exclude == null ? ['auto-report'] : listEnv(env, 'OTZ_INGEST_EXCLUDE_LABELS')
+  // ברירת מחדל: שום תווית אינה מוחרגת. auto-report נקלט עם מקור=אוטומציה (source.js) ומוסתר בתצוגות (`-מקור:אוטומציה`), לא בקליטה.
+  const excludeLabels = listEnv(env, 'OTZ_INGEST_EXCLUDE_LABELS')
   return Object.freeze({
     org,
     enabled,

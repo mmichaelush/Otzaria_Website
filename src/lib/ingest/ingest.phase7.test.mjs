@@ -271,8 +271,12 @@ test('coverage report: per repo and item type, with status, skipped reasons, ina
   const w = { ...world(), fail: (p) => (p.startsWith('/repos/Otzaria/lib/') ? { status: 502, headers: {}, body: null } : null) }
   w.items.otzaria.push(issue(w.a, 7, { labels: [{ name: 'auto-report' }] }))
   w.a.open_issues_count = 5 // 4 PRs + 1 issue
+  const cfgDefault = mk({ ...w }, { cfg: dryCfg() })
+  await run(cfgDefault)
+  const def = (await buildCoverageReport({ store: cfgDefault.store, cfg: cfgDefault.cfg, projectsCfg: cfgDefault.projectsCfg, now: NOW })).repos.find((r) => r.repo === 'Otzaria/otzaria')
+  assert.deepEqual([def.tracked.issues.open, def.skipped, def.hiddenAutomated, def.gap], [1, {}, 2, 0], 'default policy: the auto-report is tracked, hidden with the dependabot PR, and leaves no gap')
   const policy = { version: 1, defaults: { inactiveAfterDays: 365 }, repos: { oldfork: { mode: 'exclude', reason: 'third-party mirror, nothing to triage' } } }
-  const d = mk(w, { cfg: dryCfg({ OTZ_INGEST_REPO_POLICY: JSON.stringify(policy) }) })
+  const d = mk(w, { cfg: dryCfg({ OTZ_INGEST_REPO_POLICY: JSON.stringify(policy), OTZ_INGEST_EXCLUDE_LABELS: 'auto-report' }) })
   await run(d)
   const rep = await buildCoverageReport({ store: d.store, cfg: d.cfg, projectsCfg: d.projectsCfg, now: NOW })
   const by = Object.fromEntries(rep.repos.map((r) => [r.repo, r]))
