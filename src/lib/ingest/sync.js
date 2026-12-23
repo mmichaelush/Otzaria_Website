@@ -258,7 +258,7 @@ export async function seedReconcileCursors({ store, now }) {
  */
 export async function reconcileOpenSets(d) {
   const { store, github, cfg, projectsCfg, now, sink } = d
-  const rep = { missing: 0, stale: 0, added: 0, skipped: 0, enriched: 0, deferred: 0, failedRepos: [], alerts: [], partial: false }
+  const rep = { repos: 0, missing: 0, stale: 0, openOnGithub: { issues: 0, pullRequests: 0 }, added: 0, skipped: 0, enriched: 0, deferred: 0, failedRepos: [], alerts: [], partial: false }
   const ctx = { store, cfg, projectsCfg, now, sink }
   if (!d.skipDiscovery) await discoverRepos({ store, github, cfg, now })
   const pendingKeys = new Set([...(await store.listOps({ status: 'pending' })), ...(await store.listOps({ status: 'in_progress' }))].map((o) => o.supersedeKey))
@@ -267,6 +267,7 @@ export async function reconcileOpenSets(d) {
   const repos = await store.listRepos()
   for (const repo of repos) {
     if (!repoDecision(repo, cfg).include) continue
+    rep.repos += 1
     const live = new Map()
     try {
       for (const kind of ['issue', 'pr']) {
@@ -282,6 +283,7 @@ export async function reconcileOpenSets(d) {
         try { signals = await loadSignals(github, repo, rep) } catch (e) { if (e.code === 'RATE_LIMITED') throw e }
       }
       for (const item of live.values()) {
+        rep.openOnGithub[item.kind === 'pr' ? 'pullRequests' : 'issues'] += 1
         const projectKey = projectForKind(projectsCfg, item.kind).key
         const rec = trackedById.get(`${projectKey}:${item.nodeId}`)
         const onBoard = rec && (rec.phase === 'added' || (rec.phase === 'queued' && pendingKeys.has(`add_item:${projectKey}:${item.nodeId}`)))
@@ -317,8 +319,10 @@ export async function reconcileOpenSets(d) {
 }
 
 /** התראות לפי §15.10: diff גדול, מכסה נמוכה, תור ישן. טהור. */
-export function evaluateAlerts({ report = {}, cfg, quota = null, oldestPendingAgeMs = 0, scanFailures = [], deadOps = 0, deadInbox = 0, installation = null }) {
+export function evaluateAlerts({ report = {}, cfg, quota = null, oldestPendingAgeMs = 0, scanFailures = [], deadOps = 0, deadInbox = 0, installation = null, staleRuns = [], registryProblems = [] }) {
   const alerts = []
+  for (const task of staleRuns) alerts.push({ code: 'sync_stale', task, he: task === 'all' ? 'אף משימת סנכרון עוד לא רצה: לבדוק שהקרון מוגדר בשרת' : `המשימה ${task} לא הסתיימה בהצלחה בזמן הצפוי: לבדוק את הקרון ואת היומן` })
+  if (registryProblems.length) alerts.push({ code: 'registry_problems', he: 'שדה או אפשרות חסרים בלוח: אין כתיבה עד שהבעיה נפתרת', problems: registryProblems })
   if (installation && installation.status !== 'active') alerts.push({ code: 'installation_inactive', he: installation.status === 'deleted' ? 'ה-App הוסר מהארגון: אין קליטה ואין כתיבה' : 'התקנת ה-App מושעית: אין קליטה ואין כתיבה', since: installation.at })
   if (installation?.permissionProblems?.length) alerts.push({ code: 'installation_permissions', he: 'הרשאות ה-App אינן תואמות את המינימום המוגדר', problems: installation.permissionProblems })
   for (const f of scanFailures) if (f.attempts >= cfg.scanRetry.alertAttempts) alerts.push({ code: 'repo_scan_failing', repo: f.repo, attempts: f.attempts, he: `סריקת המאגר ${f.repo} נכשלת ${f.attempts} פעמים ברצף (${f.error})` })
